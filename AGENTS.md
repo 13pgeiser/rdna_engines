@@ -33,14 +33,16 @@ the Open WebUI UI, which lists the backend's models via `OPENAI_API_BASE_URL`.
 ## Hardware preflights (enforced in common.sh, exit 1)
 - GPU id from `/sys/class/drm/card0/device/device`: `0x1114` = gfx1152,
   `0x7551` = gfx1201. Any other id stops **every** engine, even if it might
-  support the hardware.
+  support the hardware. On success `require_gpu` sets global `GPU_ARCH` to
+  the detected architecture.
 - NPU engines (fastflowlm/openflowlm) run on gfx1152 only; GPU engines on
   both. NPU engines also require `/dev/accel/accel0`.
 
 ## Tuning knobs (env overrides)
 - llama.cpp server (`common.sh` `run_llama_server`): `LLAMA_PARALLEL`, `LLAMA_REASONING_EFFORT`, `LLAMA_FA`, `LLAMA_CTK`, `LLAMA_CTV`, `LLAMA_BATCH_SIZE`, `LLAMA_UBATCH_SIZE`.
 - hipfire: `HIPFIRE_MAX_SEQ`, `HIPFIRE_IDLE_TIMEOUT`.
-- radiance: `RADIANCE_MAX_MODEL_LEN`, `RADIANCE_KV_CACHE_DTYPE`, `MAX_NUM_SEQS`.
+- radiance: `RADIANCE_MAX_MODEL_LEN`, `RADIANCE_KV_CACHE_DTYPE`, `MAX_NUM_SEQS`,
+  `GPU_TARGETS` (RDNA kernel families to build; default the detected GPU via `GPU_ARCH`).
 - NPU context length: `OFLM_CTX_LEN` / `FLM_CTX_LEN`.
 - Open WebUI: `OPENWEBUI_PORT` (host port for the UI + proxied API, default 3001),
   `OPENAI_API_BASE_URL` (upstream backend the webui proxies to, default

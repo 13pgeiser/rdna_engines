@@ -112,6 +112,13 @@ die() {
 # DEFAULT_PORT -- shared by every engine; override with the PORT env var.
 DEFAULT_PORT="${DEFAULT_PORT:-9931}"
 
+# MODEL_MMPROJ / MODEL_MMPROJ_URLS are populated by select_llama_model; declare
+# them empty up front so ${MODEL_MMPROJ[$name]:-} in download_model is a safe
+# associative lookup for every launcher (an undeclared name would make bash
+# evaluate the subscript as arithmetic, e.g. "qwen3.8-27b-mxfp4.rad").
+declare -A MODEL_MMPROJ=()
+declare -A MODEL_MMPROJ_URLS=()
+
 # stop_server <name>
 # Remove a stale server container before a new one is started (idempotent).
 stop_server() {
@@ -148,6 +155,7 @@ require_accel_device() {
 # might support it:
 #   0x1114 -> gfx1152   (FastFlowLM / OpenFlowLM only)
 #   0x7551 -> gfx1201   (all GPU engines)
+# Sets global GPU_ARCH to the detected architecture on success.
 require_gpu() {
   local path="/sys/class/drm/card0/device/device"
   local id arch
@@ -160,6 +168,10 @@ require_gpu() {
   0x7551) arch="gfx1201" ;;
   *) arch="unknown ($id)" ;;
   esac
+  # Consumed by launchers that source this file (run_radiance.sh); the dynamic
+  # source path is not visible to shellcheck.
+  # shellcheck disable=SC2034
+  GPU_ARCH="$arch"
 
   local supported
   for supported in "$@"; do

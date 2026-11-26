@@ -10,23 +10,47 @@ MODELS_DIR="/models/rad"
 # Same mechanism as run_openflowlm.sh / run_llama_*.sh (see common.sh); each
 # engine keeps its own CHOICES. Here the value is the .rad filename; MODEL_URLS
 # maps that name to the HuggingFace download so it can be fetched on demand.
-# Ornith and Gemma-4-12B are hosted by the "keptn" org; the rest by StillDeadcode.
+# Gemma-4-12B is hosted by the "keptn" org; the rest by StillDeadcode.
+# This radiance build refuses block fp8 / MXFP4 / M2XFP4 / ParoQuant containers at startup
+# (README, "Not served by this version"), so the menu lists only int8 and IQR-V4 (4-bit)
+# containers. Ornith-1.5-35B-A3B is not listed: its fp8 container is refused and no int8
+# container exists yet. Qwen3.6-35B-A3B is not listed either: its 35 GiB container
+# outgrows one 32 GiB card and radiance documents no one-card config for it.
+# Flash-Next's 113 GiB container does run on one 32 GiB card: its routed experts sit in a
+# pinned host pool (placement: expert_tiered, MODEL_EXTRA below) and its n-gram table is
+# read from the file, so the card holds the int8 trunk, the resident experts and the cache.
 CHOICES=(
-  "qwen3.8-27b|qwen3.8-27b-mxfp4.rad"
-  "qwen3.6-35b|qwen3.6-35b-a3b-fp8.rad"
-  "ornith-1.5-35b|ornith-1.5-35b-a3b-fp8.rad"
-  "minicpm5-2b|minicpm5-2b-fp8.rad"
+  "qwen3.8-27b|qwen3.8-27b-iq4r-l-v4.rad"
+  "qwen3.8-flash-next|qwen3.8-next-flash-iqr-v4.rad"
+  "minicpm5-2b|minicpm5-2b-iq8r.rad"
   "gemma4-12b|gemma4-12b-i8g.rad"
 )
 MENU_TITLE="radiance model selection (runs on the AMD Radeon GPU via HIP):"
-MODEL_DEFAULT_INDEX=1 # qwen3.8-27b-mxfp4
+MODEL_DEFAULT_INDEX=1 # qwen3.8-27b (IQ4R-L, 4.9 bits)
 # label -> download URL, keyed by .rad filename; add entries for extra models.
 declare -A MODEL_URLS=(
-  ["qwen3.8-27b-mxfp4.rad"]="https://huggingface.co/StillDeadcode/qwen3.8-27b-mxfp4/resolve/main/qwen3.8-27b-mxfp4.rad"
-  ["qwen3.6-35b-a3b-fp8.rad"]="https://huggingface.co/StillDeadcode/qwen3.6-35b-a3b-fp8/resolve/main/qwen3.6-35b-a3b-fp8.rad"
-  ["ornith-1.5-35b-a3b-fp8.rad"]="https://huggingface.co/keptn/ornith-1.5-35b-a3b-fp8/resolve/main/ornith-1.5-35b-a3b-fp8.rad"
-  ["minicpm5-2b-fp8.rad"]="https://huggingface.co/StillDeadcode/minicpm5-2b-fp8/resolve/main/minicpm5-2b-fp8.rad"
+  ["qwen3.8-27b-iq4r-l-v4.rad"]="https://huggingface.co/StillDeadcode/qwen3.8-27b-iqr-v4/resolve/main/qwen3.8-27b-iq4r-l-v4.rad"
+  ["qwen3.8-next-flash-iqr-v4.rad"]="https://huggingface.co/StillDeadcode/qwen3.8-next-flash-iqr-v4/resolve/main/qwen3.8-next-flash-iqr-v4.rad"
+  ["minicpm5-2b-iq8r.rad"]="https://huggingface.co/StillDeadcode/minicpm5-2b-iq8r/resolve/main/minicpm5-2b-iq8r.rad"
   ["gemma4-12b-i8g.rad"]="https://huggingface.co/keptn/gemma4-12b-i8g/resolve/main/gemma4-12b-i8g.rad"
+)
+# Serve keys beyond the generic max-model-len / max-num-seqs / kv-cache-dtype trio,
+# keyed by .rad filename. The Flash-Next values are radiance's one-card fleet config
+# (radiance/deploy/compose/tp1.radiance.yaml, validated on a 32 GiB card). The
+# RADIANCE_MAX_MODEL_LEN / MAX_NUM_SEQS env overrides still win over these defaults.
+declare -A MODEL_MAX_MODEL_LEN=(
+  ["qwen3.8-next-flash-iqr-v4.rad"]=200000
+)
+declare -A MODEL_MAX_NUM_SEQS=(
+  ["qwen3.8-next-flash-iqr-v4.rad"]=4
+)
+declare -A MODEL_EXTRA=(
+  ["qwen3.8-next-flash-iqr-v4.rad"]="    placement: expert_tiered
+    host-pool-mib: 43000
+    prefix-cache-mib: 1024
+    num-speculative-tokens: 3
+    max-num-batched-tokens: 4096
+    checkpoint-interval: 4096"
 )
 # Shared interactive menu mechanism (see common.sh); resolves MODEL_TAG from CHOICES.
 . "$(dirname "$0")/common.sh"
@@ -34,17 +58,25 @@ declare -A MODEL_URLS=(
 # Preflight: only supported GPUs (radiance runs on both).
 require_gpu gfx1152 gfx1201
 
-# Per-engine build/run flags (defaults match radiance's qwen3.6-35b-a3b.yaml compose).
-GPU_TARGETS="${GPU_TARGETS:-gfx1152;gfx1201}"
-# radiance's default of 256 sequences cannot fit a 32 GiB card: the linear/conv state
-# alone is ~290 MiB a sequence for qwen3.8-27b (74 GiB at 256) against a ~10.5 GiB
-# vram_kv budget, so startup dies with "vram_kv does not fit its fixed costs". 1
-# sequence (single user) keeps the fixed cost near 0.3 GiB; raise MAX_NUM_SEQS for
-# concurrent requests (~290 MiB VRAM + ~1.5 GiB pinned host RAM each).
-MAX_NUM_SEQS="${MAX_NUM_SEQS:-1}"
+# Per-engine build/run flags (defaults match radiance's one-card fleet,
+# radiance/deploy/compose/tp1.radiance.yaml).
+# GPU_TARGETS defaults to the detected GPU: building several families ships kernel plugins that
+# register the same ops with different schemas, which the loader refuses at startup (duplicate
+# registration). A library that serves none of the targets is not built at all.
+GPU_TARGETS="${GPU_TARGETS:-$GPU_ARCH}"
 
 select_model "$MODEL_DEFAULT_INDEX" "${1:-}" "${RADIANCE_MODEL:-}"
 MODEL_NAME="$MODEL_TAG"
+
+# Per-model serve defaults from the MODEL_* arrays above; the env overrides win.
+# radiance's own default of 256 sequences cannot fit a 32 GiB card: the linear/conv state
+# alone is ~290 MiB a sequence for qwen3.8-27b (74 GiB at 256) against a ~10.5 GiB
+# vram_kv budget, so startup dies with "vram_kv does not fit its fixed costs". 1
+# sequence (single user) keeps the fixed cost near 0.3 GiB; raise MAX_NUM_SEQS for
+# concurrent requests (~290 MiB VRAM + ~1.5 GiB pinned host RAM each). Flash-Next takes
+# the fleet's 4, its recurrent state per sequence being the same cost class.
+MAX_MODEL_LEN="${RADIANCE_MAX_MODEL_LEN:-${MODEL_MAX_MODEL_LEN[$MODEL_NAME]:-262144}}"
+MAX_NUM_SEQS="${MAX_NUM_SEQS:-${MODEL_MAX_NUM_SEQS[$MODEL_NAME]:-1}}"
 
 # 1. Clone radiance if not present
 if [ ! -d "$RADIANCE_DIR" ]; then
@@ -72,6 +104,27 @@ download_model "$MODEL_NAME"
 
 # 4. Run the server (GPU passthrough + OpenAI-compatible API on $PORT)
 PORT="${PORT:-${DEFAULT_PORT}}"
+# radiance >= 2.0 serves from a YAML config file only; the old command-line flags are gone.
+# The models entry name is the model id requests name (the container's name minus .rad);
+# the file is mounted read-only into the container.
+# In $MODELS_DIR, not $TMPDIR: the docker daemon must see the file, and only the
+# directories this script mounts are guaranteed to be shared with it.
+CONFIG_FILE="$(mktemp -p "$MODELS_DIR" ".radiance-config.XXXXXX")"
+trap 'rm -f "$CONFIG_FILE"' EXIT
+cat >"$CONFIG_FILE" <<EOF
+server:
+  host: 0.0.0.0
+  port: ${PORT}
+models:
+  ${MODEL_NAME%.rad}:
+    model: /models/${MODEL_NAME}
+    max-model-len: ${MAX_MODEL_LEN}
+    max-num-seqs: ${MAX_NUM_SEQS}
+    # i8, not fp8: the qwen35 plugin serves an int8 K/V cache; fp8 (E4M3) is only the
+    # latent cache of a few models (GLM-5.3), and radiance refuses it for the rest.
+    kv-cache-dtype: ${RADIANCE_KV_CACHE_DTYPE:-i8}
+${MODEL_EXTRA[$MODEL_NAME]:-}
+EOF
 stop_server radiance_server
 require_free_port "$PORT"
 docker run --rm --name radiance_server \
@@ -83,12 +136,8 @@ docker run --rm --name radiance_server \
   --group-add "$(getent group video | cut -d: -f3)" \
   --security-opt seccomp=unconfined \
   -v "$MODELS_DIR":/models:ro \
+  -v "$CONFIG_FILE":/config.yaml:ro \
   -p "$PORT:$PORT" \
   "$IMAGE_NAME" \
-  --model "/models/$MODEL_NAME" \
-  --host 0.0.0.0 \
-  --port "$PORT" \
-  --max-model-len "${RADIANCE_MAX_MODEL_LEN:-262144}" \
-  --max-num-seqs "$MAX_NUM_SEQS" \
-  --kv-cache-dtype "${RADIANCE_KV_CACHE_DTYPE:-fp8}"
+  --config /config.yaml
 echo "OpenAI-compatible API: http://127.0.0.1:${PORT}/v1"
