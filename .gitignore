@@ -5,3 +5,6 @@ radiance
 OpenFlowLM-Next
 open-webui
 npu-cache/
+# trimmed model lists mounted into the NPU runtimes to expose one model to Open WebUI
+.oflm-model-list.*
+.flm-model-list.*

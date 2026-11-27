@@ -44,6 +44,12 @@ the Open WebUI UI, which lists the backend's models via `OPENAI_API_BASE_URL`.
 - radiance: `RADIANCE_MAX_MODEL_LEN`, `RADIANCE_KV_CACHE_DTYPE`, `MAX_NUM_SEQS`,
   `GPU_TARGETS` (RDNA kernel families to build; default the detected GPU via `GPU_ARCH`).
 - NPU context length: `OFLM_CTX_LEN` / `FLM_CTX_LEN`.
+- NPU model list: FastFlowLM (`FLM_MODEL_LIST` + `FLM_CONFIG_PATH`) and
+  OpenFlowLM (`OFLM_MODEL_LIST` + `OFLM_CONFIG_PATH`) both trim the served
+  backend's `/v1/models` to the one selected model, so Open WebUI shows a single
+  entry instead of the engine's whole catalog. `OFLM_MODEL_LIST` / `FLM_MODEL_LIST`
+  point at a ready-made registry; otherwise each launcher derives a trimmed one
+  from its engine's catalog for the served tag.
 - Open WebUI: `OPENWEBUI_PORT` (host port for the UI + proxied API, default 3001),
   `OPENAI_API_BASE_URL` (upstream backend the webui proxies to, default
   `http://host.docker.internal:9931/v1`), `OPENAI_API_KEY`, `WEBUI_AUTH`,

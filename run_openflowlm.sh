@@ -29,7 +29,7 @@ OFLM_HF_OWNER="${OFLM_HF_OWNER:-Atomic-Germ}" # both Atomic-Germ/ and FastFlowLM
 # PORT default is read so `set -u` does not trip on the unset DEFAULT_PORT.
 . "$(dirname "$0")/common.sh"
 
-PORT="${PORT:-${DEFAULT_PORT}}"       # same as hipfire / llama.cpp -- run OFLM alone on it
+PORT="${PORT:-9932}"
 DEB_BUILT="$OFLM_DIR/.oflm-deb-built" # outside build/ so clean-build keeps it
 
 # Models are OFLM's own Q4NX format (not GGUF), so they live in /models/openflowlm
@@ -43,11 +43,24 @@ NPU_CACHE="./npu-cache" # NPU runtime cache
 # runtime model_list.json knows. ornith is shape-identical to qwen3.6-35b-a3b, so
 # it installs at runtime with `oflm add`, which links the matching family kernels
 # instead of shipping its own xclbins (see oflm-add README).
+#
+# Curated, not exhaustive: the shipped catalog lists ~33 families. This picks one
+# per slot that suits Open WebUI (chat + vision upload) on the NPU's RAM, from a
+# fast small model up to the flagship. Everything here is a real, in-catalog
+# model -- add entries to expose more.
 CHOICES=(
+  # flagship (35B MoE, ~22GB)
   "qwen3.6-35b-a3b|qwen3.6-moe:35b-a3b"
   "ornith1.5-35b-a3b|ornith-1.5:35b-a3b"
+  # large, strong reasoning (20-27B)
+  "gpt-oss-20b|gpt-oss:20b"
+  "qwen3.8-27b|qwen3.8:27b"
+  # vision (Open WebUI image upload)
   "gemma4-it:12b|gemma4-it:12b"
-  "gpt-oss:20b|gpt-oss:20b"
+  "qwen3.5:9b|qwen3.5:9b"
+  # mid / fast
+  "qwen3:8b|qwen3:8b"
+  "qwen3:1.7b|qwen3:1.7b"
 )
 MENU_TITLE="OpenFlowLM model selection (runs on the AMD Ryzen AI XDNA2 NPU):"
 MODEL_DEFAULT_INDEX=1 # qwen3.6-35b-a3b
@@ -59,12 +72,18 @@ mkdir -p "$DATA_DIR"
 
 # Context length per model tag: the model's max context (RoPE max, per the
 # FastFlowLM docs), not the engine's low default_context_length. qwen3.6 /
-# ornith run at 262144; gemma4 and gpt-oss cap at 131072.
+# ornith run at 262144; gemma4 and gpt-oss cap at 131072. The rest are unknown
+# RoPE maxes, so use the catalog's default_context_length as a safe floor;
+# override any model with OFLM_CTX_LEN.
 declare -A MODEL_CTX=(
   ["qwen3.6-moe:35b-a3b"]=262144
   ["ornith-1.5:35b-a3b"]=262144
   ["gemma4-it:12b"]=131072
   ["gpt-oss:20b"]=131072
+  ["qwen3.8:27b"]=32768
+  ["qwen3.5:9b"]=32768
+  ["qwen3:8b"]=16384
+  ["qwen3:1.7b"]=32768
 )
 
 # Preflight: OFLM needs the AMD XDNA NPU. Without it the run fails inside anyway.
@@ -132,14 +151,49 @@ fi
 CTX_LEN="${OFLM_CTX_LEN:-${MODEL_CTX[$MODEL_TAG]:-32768}}"
 stop_server oflm_server
 require_free_port "$PORT"
+
+# Expose only the served tag to /v1/models so Open WebUI shows just that one
+# (OpenFlowLM otherwise lists its whole registry -- hence the huge dropdown).
+# OFLM reads the registry from OFLM_CONFIG_PATH (utils.cpp find_shipped_registry)
+# -- the same whole-registry override FastFlowLM uses with FLM_CONFIG_PATH. Build
+# a trimmed registry for $MODEL_TAG, keeping the shipped top-level keys (defaults,
+# hf_owner, ...) and dropping every other family. A `oflm add` overlay tag (ornith)
+# is absent from the shipped catalog, so its trimmed registry ships no models and
+# the user settings.json overlay supplies the served model instead.
+if [ -n "${OFLM_MODEL_LIST:-}" ]; then
+  TRIMMED_MODEL_LIST="${OFLM_MODEL_LIST}"
+  [ -f "$TRIMMED_MODEL_LIST" ] || die "OFLM_MODEL_LIST '$TRIMMED_MODEL_LIST' not found."
+else
+  TRIMMED_MODEL_LIST="$(mktemp "$PWD/.oflm-model-list.XXXXXX")"
+  python3 - "$TRIMMED_MODEL_LIST" "$MODEL_TAG" "$OFLM_DIR/src/model_list.json" "$OFLM_HF_OWNER" <<'PY'
+import json, sys
+out_path, tag, catalog_path, hf_owner = sys.argv[1:5]
+with open(catalog_path) as f:
+    catalog = json.load(f)
+models = {}
+family, _, size = tag.partition(":")
+subset = catalog.get("models", {}).get(family)
+if subset and size in subset:
+    models[family] = {size: subset[size]}
+# overlay tag (e.g. ornith) -> empty shipped registry; the overlay provides it
+trimmed = {**catalog, "models": models, "hf_owner": hf_owner}
+with open(out_path, "w") as f:
+    json.dump(trimmed, f, indent=1)
+PY
+  trap 'rm -f "$TRIMMED_MODEL_LIST"' EXIT
+fi
+echo "Serving $MODEL_TAG; /v1/models exposes only it (Open WebUI shows one model)."
+
 docker run --rm --name oflm_server --init \
   --cap-add=IPC_LOCK \
   --ulimit memlock=-1:-1 \
   --device /dev/accel/accel0 \
   --security-opt seccomp=unconfined \
   -e OFLM_HF_OWNER="$OFLM_HF_OWNER" \
+  -e OFLM_CONFIG_PATH="/oflm-config/model_list.json" \
   -v "$DATA_DIR":/root/.config/oflm \
   -v "$PWD/$NPU_CACHE":/root/.npu/cache \
+  -v "${TRIMMED_MODEL_LIST}:/oflm-config/model_list.json:ro" \
   -p "$PORT:$PORT" \
   "$IMAGE_RUNTIME" \
   serve "$MODEL_TAG" --host 0.0.0.0 --port "$PORT" --ctx-len "$CTX_LEN"

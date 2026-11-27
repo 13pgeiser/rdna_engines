@@ -25,8 +25,8 @@ IMAGE_RUNTIME="fastflowlm:runtime"
 # PORT default is read so `set -u` does not trip on the unset DEFAULT_PORT.
 . "$(dirname "$0")/common.sh"
 
-PORT="${PORT:-${DEFAULT_PORT}}" # same as hipfire / llama.cpp -- run FLM alone on it
-NPU_CACHE="./npu-cache"         # NPU runtime cache
+PORT="${PORT:-9932}"
+NPU_CACHE="./npu-cache" # NPU runtime cache
 
 # Models are FLM's own Q4NX format, pulled through the flm CLI into $FLM_MODEL_PATH
 # (/root/.config/flm inside the runtime image; the catalog resolves the model
