@@ -217,6 +217,7 @@ select_llama_model() {
     "flint-q8|flint-Q8_0.gguf"
     "inkling2-mini|Inkling-2-Mini-Q4_1.gguf"
     "qwen3.5-9b|Qwen_Qwen3.5-9B-Q4_1.gguf"
+    "hermes4.3-36b|hermes-4_3_36b-Q4_K_M.gguf"
   )
   MENU_TITLE="llama.cpp model selection (runs on the AMD GPU via $backend):"
   # Global (not local): download_model runs after this function returns.
@@ -238,6 +239,7 @@ select_llama_model() {
     ["flint-Q8_0.gguf"]="https://huggingface.co/unsloth/flint-GGUF/resolve/main/flint-Q8_0.gguf?download=true"
     ["Inkling-2-Mini-Q4_1.gguf"]="https://huggingface.co/bartowski/Inkling-2-Mini-GGUF/resolve/main/Inkling-2-Mini-Q4_1.gguf?download=true"
     ["Qwen_Qwen3.5-9B-Q4_1.gguf"]="https://huggingface.co/bartowski/Qwen_Qwen3.5-9B-GGUF/resolve/main/Qwen_Qwen3.5-9B-Q4_1.gguf?download=true"
+    ["hermes-4_3_36b-Q4_K_M.gguf"]="https://huggingface.co/NousResearch/Hermes-4.3-36B-GGUF/resolve/main/hermes-4_3_36b-Q4_K_M.gguf?download=true"
   )
   # Multimodal (vision) models: text-only GGUF plus a separate image-text
   # projection file, kept under the model's own subdirectory. Keyed by GGUF
