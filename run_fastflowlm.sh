@@ -46,6 +46,7 @@ CHOICES=(
   "gemma4-it-12b|gemma4-it:12b"
   # nemotron (reasoning / speculative)
   "nemotron3.5-bolt-dflash-e4b|nemotron3.5-bolt-dflash:e4b"
+  "inkling-2-mini|inkling-2:mini"
 )
 MENU_TITLE="FastFlowLM model selection (runs on the AMD Ryzen AI XDNA2 NPU):"
 MODEL_DEFAULT_INDEX=1 # qwen3.6-moe:35b-a3b
@@ -63,6 +64,7 @@ declare -A MODEL_CTX=(
   ["gpt-oss:20b"]=131072
   ["gemma4-it:12b"]=131072
   ["nemotron3.5-bolt-dflash:e4b"]=32768
+  ["inkling-2:mini"]=65536
 )
 
 # Preflight: FLM needs the AMD XDNA NPU. Without it the run fails inside anyway.
@@ -88,6 +90,17 @@ docker build --progress=plain --build-arg BASE_IMAGE=ubuntu:26.04 -t "$IMAGE_BUI
 #    model list + xclbins).
 #    First run is slow (compiler toolchain); cached afterwards via the marker.
 if [ ! -f "$FLM_DIR/.flm-built" ] || [ "${FLM_REBUILD:-0}" = "1" ]; then
+  # FLM_REBUILD=1 forces a clean rebuild. Delete any stale CMake build tree
+  # first: it is often left owned by root from an earlier run, and the
+  # unprivileged container builder user (uid 1001, matching the host user)
+  # cannot write into root-owned files, which makes CMake fail with
+  # "Permission denied". The 'src/' parent is host-owned, so plain rm clears
+  # most of it; the leftover root-owned nested dirs fall back to sudo. The
+  # rebuild then recreates src/build under uid 1001, which the container can
+  # write to.
+  if [ "${FLM_REBUILD:-0}" = "1" ]; then
+    rm -rf "$FLM_DIR/src/build" 2>/dev/null || sudo rm -rf "$FLM_DIR/src/build"
+  fi
   FLM_STAGE="flm_build_stage"
   FLM_BUILD_CTX="$(mktemp -d)"
   cat >"$FLM_BUILD_CTX/Dockerfile" <<'DOCKER'
@@ -102,6 +115,7 @@ CMD ["serve", "--host", "0.0.0.0", "--port", "52625"]
 DOCKER
   docker rm -f "$FLM_STAGE" >/dev/null 2>&1 || true
   docker run --name "$FLM_STAGE" \
+    --user root \
     -e CMAKE_BUILD_PARALLEL_LEVEL="$(nproc)" \
     -e NPU_CACHE_HOME=/root/.npu/cache \
     -v "$PWD/FastFlowLM:/src" \
@@ -117,8 +131,12 @@ else
 fi
 
 # 3. Install the model into the shared data dir (idempotent; flm pull re-verifies).
+#    Runs as root: FLM_MODEL_PATH (/root/.config/flm) and NPU_CACHE_HOME
+#    (/root/.npu/cache) live under /root, whose mode-700 dirs are unreachable
+#    for the builder image's unprivileged uid 1001.
 docker rm -f flm_pull >/dev/null 2>&1 || true
 docker run --rm --name flm_pull \
+  --user root \
   -e FLM_MODEL_PATH=/root/.config/flm \
   -e NPU_CACHE_HOME=/root/.npu/cache \
   -v "$DATA_DIR":/root/.config/flm \
@@ -188,6 +206,7 @@ else
 fi
 docker run \
   --name flm_server --init \
+  --user root \
   "${RUN_MODE[@]}" \
   --cap-add=IPC_LOCK \
   --ulimit memlock=-1:-1 \
