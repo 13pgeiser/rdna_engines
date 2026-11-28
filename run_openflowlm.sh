@@ -38,6 +38,29 @@ DEB_BUILT="$OFLM_DIR/.oflm-deb-built" # outside build/ so clean-build keeps it
 DATA_DIR="/models/openflowlm"
 NPU_CACHE="./npu-cache" # NPU runtime cache
 
+# Local GGUF models served via `oflm add` (GGUF-direct), not the pulled q4nx
+# containers. Keyed by the serve tag; the value is the host path of the .gguf.
+# The served tag is deliberately not in the shipped catalog, so the trimmed
+# registry ships no models for it and the settings.json overlay (written by
+# `oflm add`) supplies the served model -- the same path the ornith entry uses.
+declare -A OFLM_GGUF=(
+  ["gemma3-12b-it-gguf:12b"]="https://huggingface.co/ggml-org/gemma-3-12b-it-GGUF/resolve/main/gemma-3-12b-it-Q4_K_M.gguf?download=true"
+)
+
+# Base repo the tokenizer + config for a GGUF install come from, keyed by serve
+# tag. Needed only when the GGUF's tokenizer is sentencepiece-style (no BPE
+# merges to extract, so `oflm add` can't build tokenizer.json from the file
+# itself) and the base repo is gated (Gemma 3): the launcher pulls the files
+# with HF_TOKEN before `oflm add`.
+declare -A OFLM_GGUF_BASE=(
+  ["gemma3-12b-it-gguf:12b"]="google/gemma-3-12b-it"
+)
+
+# Temp dir that stages the GGUF (and, for gated sentencepiece models such as
+# Gemma 3, its tokenizer/config from OFLM_GGUF_BASE) before `oflm add` (which
+# installs from a directory of files, not a bare .gguf). Cleared on exit.
+OFLM_GGUF_STAGE=""
+
 # --- Model selection menu ----------------------------------------------------
 # Each choice is "label|oflm-tag"; the tag is the registry key (family:size) the
 # runtime model_list.json knows. ornith is shape-identical to qwen3.6-35b-a3b, so
@@ -58,6 +81,11 @@ CHOICES=(
   # vision (Open WebUI image upload)
   "gemma4-it:12b|gemma4-it:12b"
   "qwen3.5:9b|qwen3.5:9b"
+  # local GGUF (served via `oflm add`, see OFLM_GGUF) -- gemma3 ships a GGUF-direct
+  # kernel build, so the Q4_K_M installs straight from the GGUF. The tokenizer is
+  # sentencepiece-style, so the launcher pulls tokenizer.json/config from the gated
+  # base repo (OFLM_GGUF_BASE, needs HF_TOKEN) -- see OFLM_GGUF_BASE.
+  "gemma3-12b-it-gguf|gemma3-12b-it-gguf:12b"
   # mid / fast
   "qwen3:8b|qwen3:8b"
   "qwen3:1.7b|qwen3:1.7b"
@@ -82,6 +110,10 @@ declare -A MODEL_CTX=(
   ["gpt-oss:20b"]=131072
   ["qwen3.8:27b"]=32768
   ["qwen3.5:9b"]=32768
+  # gemma3 uses sliding attention for most layers; the NPU kernel is tuned for a
+  # bounded full-attention KV cache, so 8192 is safe on NPU RAM -- the model
+  # supports more via OFLM_CTX_LEN.
+  ["gemma3-12b-it-gguf:12b"]=8192
   ["qwen3:8b"]=16384
   ["qwen3:1.7b"]=32768
 )
@@ -138,6 +170,63 @@ if [[ "$MODEL_TAG" == ornith-* ]]; then
       --tag "$MODEL_TAG" \
       --xclbin-from Qwen3.6-35B-A3B-NPU2
   fi
+elif [[ -n "${OFLM_GGUF[$MODEL_TAG]:-}" ]]; then
+  # GGUF-direct: install the local/remote .gguf with `oflm add`, which links the
+  # family's kernel set and writes the model entry to the settings.json overlay.
+  # The served tag is not in the shipped catalog, so the trimmed registry ships
+  # no models and the overlay supplies the served model (same as the ornith path
+  # above). `oflm add` installs from a *directory* of model files -- a bare
+  # .gguf path is read as a HuggingFace repo id -- so the GGUF is staged in an
+  # empty dir and that dir is passed. The tokenizer/config come from the base
+  # repo (OFLM_GGUF_BASE) when the GGUF can't yield a BPE tokenizer itself.
+  GGUF_SRC="${OFLM_GGUF[$MODEL_TAG]}"
+  OFLM_GGUF_STAGE="$(mktemp -d "$PWD/.oflm-gguf.XXXXXX")"
+  trap 'rm -rf "$OFLM_GGUF_STAGE"' EXIT
+  if grep -qF "$MODEL_TAG" < <(docker run --rm -v "$DATA_DIR":/root/.config/oflm openflowlm:runtime \
+    list --filter installed 2>/dev/null); then
+    echo "GGUF already installed: $MODEL_TAG"
+  else
+    # Fetch the GGUF into the stage dir: a URL is downloaded, a local path is
+    # copied (-L) so it lands as a regular file, which is what `oflm add` needs
+    # (its isdir() local-file gate does not follow a bare-file bind mount).
+    if [[ "$GGUF_SRC" =~ ^https?:// ]]; then
+      GGUF_BASE="$(basename "${GGUF_SRC%%\?*}")"
+      echo "Downloading GGUF $GGUF_BASE ..."
+      curl -fsSL -o "$OFLM_GGUF_STAGE/$GGUF_BASE" "$GGUF_SRC"
+    else
+      GGUF_BASE="$(basename "$GGUF_SRC")"
+      [ -f "$GGUF_SRC" ] || die "GGUF '$GGUF_SRC' not found. Put it in $(dirname "$GGUF_SRC")."
+      cp -L "$GGUF_SRC" "$OFLM_GGUF_STAGE/$GGUF_BASE"
+    fi
+    # Tokenizer + config: only needed when the GGUF's tokenizer is
+    # sentencepiece-style (no BPE merges) and the base repo is gated (Gemma 3).
+    # Pull them with HF_TOKEN into the stage dir; `oflm add` copies them from
+    # there. Without HF_TOKEN the gated repo is unreachable.
+    if [[ -n "${OFLM_GGUF_BASE[$MODEL_TAG]:-}" ]]; then
+      if [[ -z "${HF_TOKEN:-}" ]]; then
+        die "GGUF '$MODEL_TAG' needs its tokenizer from the gated repo '${OFLM_GGUF_BASE[$MODEL_TAG]}'; set HF_TOKEN (accept the model's HF license first)."
+      fi
+      BASE="${OFLM_GGUF_BASE[$MODEL_TAG]}"
+      for f in config.json tokenizer.json tokenizer_config.json; do
+        echo "Fetching $f from $BASE ..."
+        curl -fsSL -H "Authorization: Bearer $HF_TOKEN" \
+          -o "$OFLM_GGUF_STAGE/$f" \
+          "https://huggingface.co/$BASE/resolve/main/$f" ||
+          die "failed to fetch $f from $BASE (check HF_TOKEN)."
+      done
+    fi
+    echo "Installing GGUF $GGUF_BASE via oflm add (GGUF-direct)..."
+    docker run --rm --name oflm_pull \
+      -e OFLM_HF_OWNER="$OFLM_HF_OWNER" \
+      -e HF_TOKEN="$HF_TOKEN" \
+      -v "$DATA_DIR":/root/.config/oflm \
+      -v "$OFLM_GGUF_STAGE":/oflm-stage \
+      "$IMAGE_RUNTIME" \
+      add "/oflm-stage" \
+      --family gemma3 \
+      --xclbin-from Gemma3-12B-NPU2 \
+      --tag "$MODEL_TAG"
+  fi
 else
   docker run --rm --name oflm_pull \
     -e OFLM_HF_OWNER="$OFLM_HF_OWNER" \
@@ -157,9 +246,10 @@ require_free_port "$PORT"
 # OFLM reads the registry from OFLM_CONFIG_PATH (utils.cpp find_shipped_registry)
 # -- the same whole-registry override FastFlowLM uses with FLM_CONFIG_PATH. Build
 # a trimmed registry for $MODEL_TAG, keeping the shipped top-level keys (defaults,
-# hf_owner, ...) and dropping every other family. A `oflm add` overlay tag (ornith)
-# is absent from the shipped catalog, so its trimmed registry ships no models and
-# the user settings.json overlay supplies the served model instead.
+# hf_owner, ...) and dropping every other family. A `oflm add` overlay tag (ornith,
+# or a local GGUF via OFLM_GGUF) is absent from the shipped catalog, so its trimmed
+# registry ships no models and the user settings.json overlay supplies the served
+# model instead.
 if [ -n "${OFLM_MODEL_LIST:-}" ]; then
   TRIMMED_MODEL_LIST="${OFLM_MODEL_LIST}"
   [ -f "$TRIMMED_MODEL_LIST" ] || die "OFLM_MODEL_LIST '$TRIMMED_MODEL_LIST' not found."
@@ -180,7 +270,7 @@ trimmed = {**catalog, "models": models, "hf_owner": hf_owner}
 with open(out_path, "w") as f:
     json.dump(trimmed, f, indent=1)
 PY
-  trap 'rm -f "$TRIMMED_MODEL_LIST"' EXIT
+  trap 'rm -f "$TRIMMED_MODEL_LIST"; rm -rf "${OFLM_GGUF_STAGE:-}"' EXIT
 fi
 echo "Serving $MODEL_TAG; /v1/models exposes only it (Open WebUI shows one model)."
 
