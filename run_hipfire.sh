@@ -35,6 +35,15 @@ if [ "${HIPFIRE_KV_MODE:-}" = "" ] && [ "$GPU_ARCH" = "gfx1152" ]; then
   HIPFIRE_KV_MODE="q8"
 fi
 
+# Spec-decode passthrough for `hipfire serve --spec` (off|auto|ngram|mtp|
+# dflash|dspark). Empty = the registry/config default. Qwen3.5-class models
+# (ornith, qwen3.6:35b-a3b) ship an MTP head but `auto` stays AR (no measured
+# AR floor); HIPFIRE_SPEC=mtp opts in.
+SPEC_ARGS=()
+if [ -n "${HIPFIRE_SPEC:-}" ]; then
+  SPEC_ARGS=(--spec "$HIPFIRE_SPEC")
+fi
+
 select_model "$MODEL_DEFAULT_INDEX" "${1:-}" "${HIPFIRE_MODEL:-}"
 MODEL_NAME="$MODEL_TAG"
 
@@ -82,5 +91,6 @@ docker run --rm --name "$SERVER_NAME" \
   "$MODEL_NAME" \
   "0.0.0.0:$PORT" \
   --max-seq "${HIPFIRE_MAX_SEQ:-262144}" \
-  --idle-timeout "${HIPFIRE_IDLE_TIMEOUT:-0}"
+  --idle-timeout "${HIPFIRE_IDLE_TIMEOUT:-0}" \
+  "${SPEC_ARGS[@]}"
 echo "OpenAI-compatible API: http://127.0.0.1:${PORT:-${DEFAULT_PORT}}/v1"
