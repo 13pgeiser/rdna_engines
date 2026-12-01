@@ -40,7 +40,9 @@ the Open WebUI UI, which lists the backend's models via `OPENAI_API_BASE_URL`.
 
 ## Tuning knobs (env overrides)
 - llama.cpp server (`common.sh` `run_llama_server`): `LLAMA_PARALLEL`, `LLAMA_REASONING_EFFORT`, `LLAMA_FA`, `LLAMA_CTK`, `LLAMA_CTV`, `LLAMA_BATCH_SIZE`, `LLAMA_UBATCH_SIZE`.
-- hipfire: `HIPFIRE_MAX_SEQ`, `HIPFIRE_IDLE_TIMEOUT`.
+- hipfire: `HIPFIRE_MAX_SEQ`, `HIPFIRE_IDLE_TIMEOUT`. `HIPFIRE_KV_MODE`
+  defaults to `q8` on gfx1152 (whose auto KV resolves to BF16, 2x the
+  bandwidth cost of q8 on a bandwidth-bound APU); set it to override.
 - radiance: `RADIANCE_MAX_MODEL_LEN`, `RADIANCE_KV_CACHE_DTYPE`, `MAX_NUM_SEQS`,
   `GPU_TARGETS` (RDNA kernel families to build; default the detected GPU via `GPU_ARCH`).
 - NPU context length: `OFLM_CTX_LEN` / `FLM_CTX_LEN`.

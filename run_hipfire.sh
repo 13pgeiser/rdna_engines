@@ -27,6 +27,14 @@ MODELS_DIR="/models/hipfire"
 SERVER_NAME="hipfire_server"
 PORT="${PORT:-${DEFAULT_PORT}}" # same as llama.cpp -- run alone on it
 
+# gfx1152 (Strix APU) resolves its KV cache to BF16 by default -- 2x the
+# bandwidth cost of q8, and the tax compounds every decode step on a
+# memory-bandwidth-bound APU. Default it to q8 there; gfx1201 keeps fp8.
+# An explicit HIPFIRE_KV_MODE in the environment wins.
+if [ "${HIPFIRE_KV_MODE:-}" = "" ] && [ "$GPU_ARCH" = "gfx1152" ]; then
+  HIPFIRE_KV_MODE="q8"
+fi
+
 select_model "$MODEL_DEFAULT_INDEX" "${1:-}" "${HIPFIRE_MODEL:-}"
 MODEL_NAME="$MODEL_TAG"
 
@@ -65,6 +73,7 @@ docker run --rm --name "$SERVER_NAME" \
   --group-add "$(getent group render | cut -d: -f3)" \
   --group-add "$(getent group video | cut -d: -f3)" \
   --security-opt seccomp=unconfined \
+  --env "HIPFIRE_KV_MODE=${HIPFIRE_KV_MODE}" \
   -v "$MODELS_DIR":/home/hipfire/.hipfire/models \
   -v "${SERVER_NAME}-kcache-compiled":/home/hipfire/.hipfire/bin/kernels/compiled \
   -v "${SERVER_NAME}-kcache-runtime":/var/cache/hipfire \
