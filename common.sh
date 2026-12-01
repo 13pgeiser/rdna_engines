@@ -215,7 +215,7 @@ select_llama_model() {
     "qwen3.6-35b-a3b-ud|Qwen3.6-35B-A3B-UD-Q4_K_M.gguf"
     "flint|flint-UD-Q4_K_XL.gguf"
     "flint-q8|flint-Q8_0.gguf"
-    "inkling2-mini|Inkling-2-Mini-Q4_1.gguf"
+    "Inkling-2-Mini-UD-Q4_K_M.gguf"
     "qwen3.5-9b|Qwen_Qwen3.5-9B-Q4_1.gguf"
     "hermes4.3-36b|hermes-4_3_36b-Q4_K_M.gguf"
   )
@@ -237,7 +237,7 @@ select_llama_model() {
     ["Qwen3.6-35B-A3B-UD-Q4_K_M.gguf"]="https://huggingface.co/unsloth/Qwen3.6-35B-A3B-GGUF/resolve/main/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf?download=true"
     ["flint-UD-Q4_K_XL.gguf"]="https://huggingface.co/unsloth/flint-GGUF/resolve/main/flint-UD-Q4_K_XL.gguf?download=true"
     ["flint-Q8_0.gguf"]="https://huggingface.co/unsloth/flint-GGUF/resolve/main/flint-Q8_0.gguf?download=true"
-    ["Inkling-2-Mini-Q4_1.gguf"]="https://huggingface.co/bartowski/Inkling-2-Mini-GGUF/resolve/main/Inkling-2-Mini-Q4_1.gguf?download=true"
+    ["Inkling-2-Mini-UD-Q4_K_M.gguf"]="https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/main/Inkling-2-Mini-UD-Q4_K_M.gguf?download=true"
     ["Qwen_Qwen3.5-9B-Q4_1.gguf"]="https://huggingface.co/bartowski/Qwen_Qwen3.5-9B-GGUF/resolve/main/Qwen_Qwen3.5-9B-Q4_1.gguf?download=true"
     ["hermes-4_3_36b-Q4_K_M.gguf"]="https://huggingface.co/NousResearch/Hermes-4.3-36B-GGUF/resolve/main/hermes-4_3_36b-Q4_K_M.gguf?download=true"
   )
