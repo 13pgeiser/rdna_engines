@@ -49,6 +49,10 @@ the Open WebUI UI, which lists the backend's models via `OPENAI_API_BASE_URL`.
   `HIPFIRE_SPEC=mtp` is the opt-in.
 - radiance: `RADIANCE_MAX_MODEL_LEN`, `RADIANCE_KV_CACHE_DTYPE`, `MAX_NUM_SEQS`,
   `GPU_TARGETS` (RDNA kernel families to build; default the detected GPU via `GPU_ARCH`).
+  Large MoE models (Qwen4-35B-A3B, Qwen3.8-Flash-Next) exceed one 32 GiB card, so their
+  `.rad` entries set `placement: expert_tiered` + `host-pool-mib` (routed experts spill
+  into a pinned host pool) and `ngram-placement: disk` (the PLE n-gram table is read from
+  the container file, not locked in RAM); the trunk, vision and int8 KV cache stay resident.
 - NPU context length: `OFLM_CTX_LEN` / `FLM_CTX_LEN`.
 - NPU model list: FastFlowLM (`FLM_MODEL_LIST` + `FLM_CONFIG_PATH`) and
   OpenFlowLM (`OFLM_MODEL_LIST` + `OFLM_CONFIG_PATH`) both trim the served

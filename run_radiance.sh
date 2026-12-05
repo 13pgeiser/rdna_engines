@@ -19,11 +19,15 @@ MODELS_DIR="/models/rad"
 # Flash-Next's 113 GiB container does run on one 32 GiB card: its routed experts sit in a
 # pinned host pool (placement: expert_tiered, MODEL_EXTRA below) and its n-gram table is
 # read from the file, so the card holds the int8 trunk, the resident experts and the cache.
+# Qwen4-35B-A3B (IQR-V4, 39.3 GiB) is served the same tiered way: its 16 GiB routed experts
+# spill into a pinned host pool and its 19 GiB PLE n-gram table is read from the container
+# file, leaving room on the 32 GiB card for the ~4 GiB trunk, vision and the int8 KV cache.
 CHOICES=(
   "qwen3.8-27b|qwen3.8-27b-iq4r-l-v4.rad"
   "qwen3.8-flash-next|qwen3.8-next-flash-iqr-v4.rad"
   "minicpm5-2b|minicpm5-2b-iq8r.rad"
   "gemma4-12b|gemma4-12b-i8g.rad"
+  "qwen4-35b-a3b|qwen4-35b-a3b-iqr-v4.rad"
 )
 MENU_TITLE="radiance model selection (runs on the AMD Radeon GPU via HIP):"
 MODEL_DEFAULT_INDEX=1 # qwen3.8-27b (IQ4R-L, 4.9 bits)
@@ -33,6 +37,7 @@ declare -A MODEL_URLS=(
   ["qwen3.8-next-flash-iqr-v4.rad"]="https://huggingface.co/StillDeadcode/qwen3.8-next-flash-iqr-v4/resolve/main/qwen3.8-next-flash-iqr-v4.rad"
   ["minicpm5-2b-iq8r.rad"]="https://huggingface.co/StillDeadcode/minicpm5-2b-iq8r/resolve/main/minicpm5-2b-iq8r.rad"
   ["gemma4-12b-i8g.rad"]="https://huggingface.co/keptn/gemma4-12b-i8g/resolve/main/gemma4-12b-i8g.rad"
+  ["qwen4-35b-a3b-iqr-v4.rad"]="https://huggingface.co/zihaomu/Qwen4-35B-A3B-Radiance-IQR-V4/resolve/main/qwen4-35b-a3b-iqr-v4.rad"
 )
 # Serve keys beyond the generic max-model-len / max-num-seqs / kv-cache-dtype trio,
 # keyed by .rad filename. The Flash-Next values are radiance's one-card fleet config
@@ -40,6 +45,9 @@ declare -A MODEL_URLS=(
 # RADIANCE_MAX_MODEL_LEN / MAX_NUM_SEQS env overrides still win over these defaults.
 declare -A MODEL_MAX_MODEL_LEN=(
   ["qwen3.8-next-flash-iqr-v4.rad"]=200000
+  # Qwen4-35B-A3B at 196608 (192k) tokens reserves a ~13 GiB int8 KV cache alongside the ~20 GiB
+  # of weights on the 32 GiB card (override with RADIANCE_MAX_MODEL_LEN to go further).
+  ["qwen4-35b-a3b-iqr-v4.rad"]=196608
 )
 declare -A MODEL_MAX_NUM_SEQS=(
   ["qwen3.8-next-flash-iqr-v4.rad"]=4
@@ -51,6 +59,16 @@ declare -A MODEL_EXTRA=(
     num-speculative-tokens: 3
     max-num-batched-tokens: 4096
     checkpoint-interval: 4096"
+  # Qwen4-35B-A3B IQR-V4: the 39.3 GiB container does not fit one 32 GiB card, so the trunk and
+  # vision stay resident while the routed experts tier into a pinned host pool and the 19 GiB PLE
+  # n-gram table is read from the container file (ngram-placement: disk), not locked in RAM. The
+  # native MTP block drafts (num-speculative-tokens: 3). checkpoint-slots: 0 keeps the engine from
+  # pinning its auto 320 linear-attention slots (~19.8 GiB) on a model with no linear attention.
+  ["qwen4-35b-a3b-iqr-v4.rad"]="    placement: expert_tiered
+    host-pool-mib: 8192
+    ngram-placement: disk
+    num-speculative-tokens: 3
+    checkpoint-slots: 0"
 )
 # Shared interactive menu mechanism (see common.sh); resolves MODEL_TAG from CHOICES.
 . "$(dirname "$0")/common.sh"
