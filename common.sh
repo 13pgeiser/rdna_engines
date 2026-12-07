@@ -219,6 +219,7 @@ select_llama_model() {
     "qwen3.5-9b|Qwen_Qwen3.5-9B-Q4_1.gguf"
     "hermes4.3-36b|hermes-4_3_36b-Q4_K_M.gguf"
     "qwen4-35b-a3b|Qwen4-35B-A3B-Q4_K_M.gguf"
+    "qwen4-35b-a3b-uncensored|Qwen4-35B-A3B-Uncensored-AD-Q4_K_M.gguf"
   )
   MENU_TITLE="llama.cpp model selection (runs on the AMD GPU via $backend):"
   # Global (not local): download_model runs after this function returns.
@@ -242,6 +243,7 @@ select_llama_model() {
     ["Qwen_Qwen3.5-9B-Q4_1.gguf"]="https://huggingface.co/bartowski/Qwen_Qwen3.5-9B-GGUF/resolve/main/Qwen_Qwen3.5-9B-Q4_1.gguf?download=true"
     ["hermes-4_3_36b-Q4_K_M.gguf"]="https://huggingface.co/NousResearch/Hermes-4.3-36B-GGUF/resolve/main/hermes-4_3_36b-Q4_K_M.gguf?download=true"
     ["Qwen4-35B-A3B-Q4_K_M.gguf"]="https://huggingface.co/bartowski/Qwen4-35B-A3B-GGUF/resolve/main/Qwen4-35B-A3B-Q4_K_M.gguf?download=true"
+    ["Qwen4-35B-A3B-Uncensored-AD-Q4_K_M.gguf"]="https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF/resolve/main/Qwen4-35B-A3B-Uncensored-AD-Q4_K_M.gguf?download=true"
   )
   # Multimodal (vision) models: text-only GGUF plus a separate image-text
   # projection file, kept under the model's own subdirectory. Keyed by GGUF
@@ -258,6 +260,7 @@ select_llama_model() {
     ["gemma-4-E4B-it-Q4_K_M.gguf"]="gemma-4-E4B-it-Q4_K_M/mmproj-BF16.gguf"
     ["gemma-4-E2B-it-Q4_K_M.gguf"]="gemma-4-E2B-it-Q4_K_M/mmproj-BF16.gguf"
     ["Qwen4-35B-A3B-Q4_K_M.gguf"]="mmproj-Qwen4-35B-A3B-bf16.gguf"
+    ["Qwen4-35B-A3B-Uncensored-AD-Q4_K_M.gguf"]="mmproj-Qwen4-35B-A3B-Uncensored-BF16.gguf"
   )
   # Download URLs for the mmproj projection files, keyed like MODEL_URLS.
   declare -gA MODEL_MMPROJ_URLS=(
@@ -272,6 +275,7 @@ select_llama_model() {
     ["gemma-4-E4B-it-Q4_K_M.gguf"]="https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/main/mmproj-BF16.gguf?download=true"
     ["gemma-4-E2B-it-Q4_K_M.gguf"]="https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/main/mmproj-BF16.gguf?download=true"
     ["Qwen4-35B-A3B-Q4_K_M.gguf"]="https://huggingface.co/bartowski/Qwen4-35B-A3B-GGUF/resolve/main/mmproj-Qwen4-35B-A3B-bf16.gguf?download=true"
+    ["Qwen4-35B-A3B-Uncensored-AD-Q4_K_M.gguf"]="https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF/resolve/main/mmproj-Qwen4-35B-A3B-BF16.gguf?download=true"
   )
   select_model 1 "${2:-}" "${LLAMA_MODEL:-}" # 1 = ornith1.5-35b-a3b
 }
