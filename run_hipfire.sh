@@ -33,6 +33,8 @@ PORT="${PORT:-${DEFAULT_PORT}}" # same as llama.cpp -- run alone on it
 # An explicit HIPFIRE_KV_MODE in the environment wins.
 if [ "${HIPFIRE_KV_MODE:-}" = "" ] && [ "$GPU_ARCH" = "gfx1152" ]; then
   HIPFIRE_KV_MODE="q8"
+else
+  HIPFIRE_KV_MODE="fp8"
 fi
 
 # Spec-decode passthrough for `hipfire serve --spec` (off|auto|ngram|mtp|
