@@ -77,9 +77,14 @@ the Open WebUI UI, which lists the backend's models via `OPENAI_API_BASE_URL`.
 - **Default port 9931 is shared by all launchers** — run one at a time, or set
   `PORT`. NPU engines are a separate process and can run alongside a GPU
   engine on a different port.
-- **GPU engines** need `/dev/dri` and `video`/`render` group membership;
-  hipfire and radiance also pass `/dev/kfd` + `--security-opt
-  seccomp=unconfined`.
+- **GPU engines** need `/dev/dri` and `video`/`render` group membership.
+  **Every ROCm/HIP engine also needs `/dev/kfd` + `--security-opt
+  seccomp=unconfined`** — llama.cpp ROCm (`run_llama_rocm.sh`), hipfire and
+  radiance. `/dev/dri` alone is not enough: ROCm enumerates agents through
+  kfd, so a `/dev/dri`-only llama.cpp container logs `ggml_cuda_init: failed to
+  initialize ROCm: no ROCm-capable device is detected` and then serves from the
+  CPU (no error, just unusably slow). Vulkan (`run_llama_vulkan.sh`) is the one
+  GPU launcher that only needs `/dev/dri`.
 - **NPU engines** need the amdxdna driver + AMD XRT stack (`/dev/accel/accel0`)
   and run with `IPC_LOCK` + memlock ulimits. They compute on the NPU, not the
   GPU.
