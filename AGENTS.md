@@ -40,6 +40,11 @@ the Open WebUI UI, which lists the backend's models via `OPENAI_API_BASE_URL`.
 
 ## Tuning knobs (env overrides)
 - llama.cpp server (`common.sh` `run_llama_server`): `LLAMA_PARALLEL`, `LLAMA_REASONING_EFFORT`, `LLAMA_FA`, `LLAMA_CTK`, `LLAMA_CTV`, `LLAMA_BATCH_SIZE`, `LLAMA_UBATCH_SIZE`.
+- llama.cpp per-model extra flags (`common.sh` `MODEL_EXTRA_ARGS`, set in
+  `select_llama_model`, keyed by GGUF filename, word-split): appended to the
+  serve command for that model. Qwen4-35B-A3B (both variants) needs
+  `--load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU` to keep its
+  per-layer token embeddings on the CPU.
 - hipfire: `HIPFIRE_MAX_SEQ`, `HIPFIRE_IDLE_TIMEOUT`. `HIPFIRE_KV_MODE`
   defaults to `q8` on gfx1152 (whose auto KV resolves to BF16, 2x the
   bandwidth cost of q8 on a bandwidth-bound APU); set it to override.

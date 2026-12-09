@@ -118,6 +118,7 @@ DEFAULT_PORT="${DEFAULT_PORT:-9931}"
 # evaluate the subscript as arithmetic, e.g. "qwen3.8-27b-mxfp4.rad").
 declare -A MODEL_MMPROJ=()
 declare -A MODEL_MMPROJ_URLS=()
+declare -A MODEL_EXTRA_ARGS=()
 
 # stop_server <name>
 # Remove a stale server container before a new one is started (idempotent).
@@ -213,8 +214,7 @@ select_llama_model() {
     "gpt-oss-20b|gpt-oss-20b-Q4_K_M.gguf"
     "qwen3-coder-30b|Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf"
     "qwen3.6-35b-a3b-ud|Qwen3.6-35B-A3B-UD-Q4_K_M.gguf"
-    "flint|flint-UD-Q4_K_XL.gguf"
-    "flint-q8|flint-Q8_0.gguf"
+    "flint|flint-v1.1-UD-Q4_K_XL.gguf"
     "Inkling-2-Mini-UD-Q4_K_M.gguf"
     "qwen3.5-9b|Qwen_Qwen3.5-9B-Q4_1.gguf"
     "hermes4.3-36b|hermes-4_3_36b-Q4_K_M.gguf"
@@ -237,8 +237,7 @@ select_llama_model() {
     ["gpt-oss-20b-Q4_K_M.gguf"]="https://huggingface.co/unsloth/gpt-oss-20b-GGUF/resolve/main/gpt-oss-20b-Q4_K_M.gguf?download=true"
     ["Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf"]="https://huggingface.co/unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF/resolve/main/Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf?download=true"
     ["Qwen3.6-35B-A3B-UD-Q4_K_M.gguf"]="https://huggingface.co/unsloth/Qwen3.6-35B-A3B-GGUF/resolve/main/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf?download=true"
-    ["flint-UD-Q4_K_XL.gguf"]="https://huggingface.co/unsloth/flint-GGUF/resolve/main/flint-UD-Q4_K_XL.gguf?download=true"
-    ["flint-Q8_0.gguf"]="https://huggingface.co/unsloth/flint-GGUF/resolve/main/flint-Q8_0.gguf?download=true"
+    ["flint-v1.1-UD-Q4_K_XL.gguf"]="https://huggingface.co/unsloth/flint-v1.1-GGUF/resolve/main/flint-v1.1-UD-Q4_K_XL.gguf?download=true"
     ["Inkling-2-Mini-UD-Q4_K_M.gguf"]="https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/main/Inkling-2-Mini-UD-Q4_K_M.gguf?download=true"
     ["Qwen_Qwen3.5-9B-Q4_1.gguf"]="https://huggingface.co/bartowski/Qwen_Qwen3.5-9B-GGUF/resolve/main/Qwen_Qwen3.5-9B-Q4_1.gguf?download=true"
     ["hermes-4_3_36b-Q4_K_M.gguf"]="https://huggingface.co/NousResearch/Hermes-4.3-36B-GGUF/resolve/main/hermes-4_3_36b-Q4_K_M.gguf?download=true"
@@ -261,6 +260,14 @@ select_llama_model() {
     ["gemma-4-E2B-it-Q4_K_M.gguf"]="gemma-4-E2B-it-Q4_K_M/mmproj-BF16.gguf"
     ["Qwen4-35B-A3B-Q4_K_M.gguf"]="mmproj-Qwen4-35B-A3B-bf16.gguf"
     ["Qwen4-35B-A3B-Uncensored-AD-Q4_K_M.gguf"]="mmproj-Qwen4-35B-A3B-Uncensored-BF16.gguf"
+  )
+  # Per-model extra server flags, appended to the serve command in
+  # run_llama_server (word-split on whitespace). Empty = no extras.
+  declare -gA MODEL_EXTRA_ARGS=(
+    # Qwen4-35B-A3B keeps its per-layer token embeddings on the CPU; the
+    # mmap/lazy-mode pairing avoids pulling the whole model into VRAM up front.
+    ["Qwen4-35B-A3B-Q4_K_M.gguf"]="-ngl 99 --load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU -ctk q4_0 -ctv q4_0"
+    ["Qwen4-35B-A3B-Uncensored-AD-Q4_K_M.gguf"]="-ngl 99 --load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU -ctk q4_0 -ctv q4_0"
   )
   # Download URLs for the mmproj projection files, keyed like MODEL_URLS.
   declare -gA MODEL_MMPROJ_URLS=(
@@ -335,6 +342,11 @@ run_llama_server() {
   if [ -n "$mmproj" ]; then
     mmproj_args=(--mmproj "$MODEL_DIR/$mmproj")
   fi
+  # Per-model extra flags (MODEL_EXTRA_ARGS, set in select_llama_model); empty
+  # for models without an entry. Word-splitting is intended here.
+  local extra_args=()
+  # shellcheck disable=SC2206
+  extra_args=(${MODEL_EXTRA_ARGS[$MODEL_NAME]:-})
   docker run --rm --name "$SERVER_NAME" \
     "${EXTRA_RUN_ARGS[@]}" \
     -v /models:/models \
@@ -345,9 +357,12 @@ run_llama_server() {
     --host 0.0.0.0 \
     --port "$port" \
     --parallel "${LLAMA_PARALLEL:-1}" \
-    --reasoning-effort "${LLAMA_REASONING_EFFORT:-medium}" \
+    --reasoning-effort "${LLAMA_REASONING_EFFORT:-low}" \
+    --reasoning-format deepseek \
     -fa "${LLAMA_FA:-on}" -ctk "${LLAMA_CTK:-q8_0}" -ctv "${LLAMA_CTV:-q8_0}" \
-    --batch-size "${LLAMA_BATCH_SIZE:-2048}" --ubatch-size "${LLAMA_UBATCH_SIZE:-512}"
+    --batch-size "${LLAMA_BATCH_SIZE:-2048}" --ubatch-size "${LLAMA_UBATCH_SIZE:-512}" \
+    -np 2 --kv-unified \
+    "${extra_args[@]}"
   echo "OpenAI-compatible API: http://127.0.0.1:${port}/v1"
 }
 

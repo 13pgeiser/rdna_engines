@@ -40,6 +40,7 @@ DATA_DIR="/models/fastflowlm"
 CHOICES=(
   # flagship / reasoning
   "qwen3.6-35b-a3b|qwen3.6-moe:35b-a3b"
+  "qwen4-35b-a3b|qwen4:35b-a3b"
   "qwen3.5-9b|qwen3.5:9b"
   "gpt-oss-20b|gpt-oss:20b"
   # gemma
@@ -60,6 +61,7 @@ mkdir -p "$DATA_DIR"
 # FastFlowLM docs), not the engine's low default_context_length (1k-32k).
 declare -A MODEL_CTX=(
   ["qwen3.6-moe:35b-a3b"]=262144
+  ["qwen4:35b-a3b"]=131072
   ["qwen3.5:9b"]=32768
   ["gpt-oss:20b"]=131072
   ["gemma4-it:12b"]=131072
