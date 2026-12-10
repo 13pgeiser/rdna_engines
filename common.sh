@@ -38,15 +38,15 @@ select_model() {
   # An explicit override tag (e.g. OFLM_MODEL=... on the command line) wins outright,
   # but must match one of the current CHOICES entries.
   if [ -n "$override" ]; then
-    local entry tag found=""
+    local entry tag matched=0
     for entry in "${CHOICES[@]}"; do
       tag="${entry#*|}"
       if [ "$tag" = "$override" ]; then
-        found="$tag"
+        matched=1
         break
       fi
     done
-    if [ -z "$found" ]; then
+    if [ "$matched" -eq 0 ]; then
       local valid="" e
       for e in "${CHOICES[@]}"; do
         valid+="${e#*|}, "

@@ -17,17 +17,22 @@ MODELS_DIR="/models/rad"
 # container exists yet. Qwen3.6-35B-A3B is not listed either: its 35 GiB container
 # outgrows one 32 GiB card and radiance documents no one-card config for it.
 # Flash-Next's 113 GiB container does run on one 32 GiB card: its routed experts sit in a
-# pinned host pool (placement: expert_tiered, MODEL_EXTRA below) and its n-gram table is
-# read from the file, so the card holds the int8 trunk, the resident experts and the cache.
-# Qwen4-35B-A3B (IQR-V4, 39.3 GiB) is served the same tiered way: its 16 GiB routed experts
-# spill into a pinned host pool and its 19 GiB PLE n-gram table is read from the container
-# file, leaving room on the 32 GiB card for the ~4 GiB trunk, vision and the int8 KV cache.
+# pinned host pool (placement: expert_tiered, MODEL_EXTRA below, sized for a 32 GiB host)
+# and its n-gram table is read from the file, so the card holds the int8 trunk, the resident
+# experts and the cache.
+# Qwen4-35B-A3B (model_type qwen4_moe) is the Flash-Next architecture at hidden 2048 / 40 layers /
+# 256 experts, served by the same qwen4exp plugin. Its rungs are IQR-V4 containers whose 19.07 GiB
+# PLE n-gram table is read from the container file (ngram-placement: disk), so only the trunk, the
+# vision tower and the cache need the card. Both rungs below fit one 32 GiB card fully resident
+# (the repo sizes iq4r-v4 at ~21.5 GiB and iq5r-s-v4 at ~24.0 GiB of VRAM); the repo's own upper
+# limit for a one-card fit is iq6r-s-v4, and nothing above it.
 CHOICES=(
   "qwen3.8-27b|qwen3.8-27b-iq4r-l-v4.rad"
   "qwen3.8-flash-next|qwen3.8-next-flash-iqr-v4.rad"
+  "qwen4-35b-a3b-iq4r-v4|qwen4-35b-a3b-iq4r-v4-df2.rad"
+  "qwen4-35b-a3b-iq5r-s-v4|qwen4-35b-a3b-iq5r-s-v4-df2.rad"
   "minicpm5-2b|minicpm5-2b-iq8r.rad"
   "gemma4-12b|gemma4-12b-i8g.rad"
-  "qwen4-35b-a3b|qwen4-35b-a3b-iqr-v4.rad"
 )
 MENU_TITLE="radiance model selection (runs on the AMD Radeon GPU via HIP):"
 MODEL_DEFAULT_INDEX=1 # qwen3.8-27b (IQ4R-L, 4.9 bits)
@@ -37,38 +42,63 @@ declare -A MODEL_URLS=(
   ["qwen3.8-next-flash-iqr-v4.rad"]="https://huggingface.co/StillDeadcode/qwen3.8-next-flash-iqr-v4/resolve/main/qwen3.8-next-flash-iqr-v4.rad"
   ["minicpm5-2b-iq8r.rad"]="https://huggingface.co/StillDeadcode/minicpm5-2b-iq8r/resolve/main/minicpm5-2b-iq8r.rad"
   ["gemma4-12b-i8g.rad"]="https://huggingface.co/keptn/gemma4-12b-i8g/resolve/main/gemma4-12b-i8g.rad"
-  ["qwen4-35b-a3b-iqr-v4.rad"]="https://huggingface.co/zihaomu/Qwen4-35B-A3B-Radiance-IQR-V4/resolve/main/qwen4-35b-a3b-iqr-v4.rad"
+  # StillDeadcode publishes every rung of this model in one repo (the "-df2" suffix is the bundled
+  # DFlash2 drafter, not a separate file). The single-rung community conversions (zihaomu, davetha)
+  # are the same bytes as radiance's own validated export but predate the 2.6.0 container format.
+  ["qwen4-35b-a3b-iq4r-v4-df2.rad"]="https://huggingface.co/StillDeadcode/qwen4-35b-a3b-iqr-v4/resolve/main/qwen4-35b-a3b-iq4r-v4-df2.rad"
+  ["qwen4-35b-a3b-iq5r-s-v4-df2.rad"]="https://huggingface.co/StillDeadcode/qwen4-35b-a3b-iqr-v4/resolve/main/qwen4-35b-a3b-iq5r-s-v4-df2.rad"
 )
 # Serve keys beyond the generic max-model-len / max-num-seqs / kv-cache-dtype trio,
 # keyed by .rad filename. The Flash-Next values are radiance's one-card fleet config
-# (radiance/deploy/compose/tp1.radiance.yaml, validated on a 32 GiB card). The
-# RADIANCE_MAX_MODEL_LEN / MAX_NUM_SEQS env overrides still win over these defaults.
+# (radiance/deploy/compose/tp1.radiance.yaml) with the host pool rescaled to this host.
+# The RADIANCE_MAX_MODEL_LEN / MAX_NUM_SEQS env overrides still win over these defaults.
+# Qwen4-35B-A3B: the 64k default is a comfort limit, not the ceiling. The int8 KV is only 5 KiB a
+# token (10 of the 40 layers are full attention, 2 KV heads at head_dim 128, K and V), so 64k
+# costs ~0.31 GiB and even the container's full 1M window costs ~5 GiB; the per-sequence
+# linear-attention state is another ~63 MiB (radiance measures 1.97 GiB for 32 slots at tp 1).
+# What actually binds is prefill latency, not memory: a 1M-token prompt is a long wait whatever
+# the budget. 262144 (256k) is the useful step, and RADIANCE_MAX_MODEL_LEN=1048576 goes the whole
+# way if you want it. One sequence by default: radiance's own one-card fleet serves 4 for
+# Flash-Next, and each extra sequence costs ~63 MiB of VRAM state plus its share of the KV.
 declare -A MODEL_MAX_MODEL_LEN=(
   ["qwen3.8-next-flash-iqr-v4.rad"]=200000
-  # Qwen4-35B-A3B at 196608 (192k) tokens reserves a ~13 GiB int8 KV cache alongside the ~20 GiB
-  # of weights on the 32 GiB card (override with RADIANCE_MAX_MODEL_LEN to go further).
-  ["qwen4-35b-a3b-iqr-v4.rad"]=196608
+  ["qwen4-35b-a3b-iq4r-v4-df2.rad"]=262144
+  ["qwen4-35b-a3b-iq5r-s-v4-df2.rad"]=262144
 )
 declare -A MODEL_MAX_NUM_SEQS=(
   ["qwen3.8-next-flash-iqr-v4.rad"]=4
+  ["qwen4-35b-a3b-iq4r-v4-df2.rad"]=1
+  ["qwen4-35b-a3b-iq5r-s-v4-df2.rad"]=1
 )
 declare -A MODEL_EXTRA=(
+  # Fleet config is written for a 61-64 GB host; its 43000 MiB expert pool does not fit a 32 GiB
+  # one. The amdgpu driver caps pinned memory at roughly RAM - RAM/64 - 1.5 GiB (~30.3 GiB here),
+  # and the pool competes with prefix-cache-mib, the per-sequence recurrent state and the PLE
+  # n-gram cache, so 14000 MiB leaves the host usable. Flash-Next's expert weight is ~112.5 GiB of
+  # E4M3, so the pool holds only the hottest ~12% of it and decode reads the rest over the link;
+  # that is the honest cost of the tiered route on this host, and radiance's own startup memory
+  # ledger refuses the config outright above the pin cap.
   ["qwen3.8-next-flash-iqr-v4.rad"]="    placement: expert_tiered
-    host-pool-mib: 43000
+    host-pool-mib: 14000
     prefix-cache-mib: 1024
     num-speculative-tokens: 3
     max-num-batched-tokens: 4096
     checkpoint-interval: 4096"
-  # Qwen4-35B-A3B IQR-V4: the 39.3 GiB container does not fit one 32 GiB card, so the trunk and
-  # vision stay resident while the routed experts tier into a pinned host pool and the 19 GiB PLE
-  # n-gram table is read from the container file (ngram-placement: disk), not locked in RAM. The
-  # native MTP block drafts (num-speculative-tokens: 3). checkpoint-slots: 0 keeps the engine from
-  # pinning its auto 320 linear-attention slots (~19.8 GiB) on a model with no linear attention.
-  ["qwen4-35b-a3b-iqr-v4.rad"]="    placement: expert_tiered
-    host-pool-mib: 8192
-    ngram-placement: disk
-    num-speculative-tokens: 3
-    checkpoint-slots: 0"
+  # Qwen4-35B-A3B: both rungs are resident here (placement stays auto), so only the two host-side
+  # tables need naming. ngram-placement: disk streams the 19.07 GiB PLE n-gram table from the
+  # container file instead of locking a copy in RAM. checkpoint-slots: 32 caps the linear-attention
+  # states radiance would otherwise pin in full: 320 auto slots are 19.8 GiB on this model at
+  # tp 2 (1.97 GiB at tp 1) and at 0 the engine cannot resume a repeated prefix at all, which made
+  # a 29K-token prefix cost 3.4 s to first token instead of 0.07 s (radiance docs/GUIDE.md).
+  # num-speculative-tokens: this model accepts only depths 0, 1, 3 and 7 — depth 2 (and anything
+  # else, e.g. 4) crashes it — and 3 gives the best decode throughput of those, with 0 (drafting
+  # off) the slowest. The container ships the DFlash2 drafter (the "-df2" suffix).
+  ["qwen4-35b-a3b-iq4r-v4-df2.rad"]="    ngram-placement: disk
+    checkpoint-slots: 32
+    num-speculative-tokens: 3"
+  ["qwen4-35b-a3b-iq5r-s-v4-df2.rad"]="    ngram-placement: disk
+    checkpoint-slots: 32
+    num-speculative-tokens: 3"
 )
 # Shared interactive menu mechanism (see common.sh); resolves MODEL_TAG from CHOICES.
 . "$(dirname "$0")/common.sh"
