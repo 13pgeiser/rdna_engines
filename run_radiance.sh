@@ -29,8 +29,8 @@ MODELS_DIR="/models/rad"
 CHOICES=(
   "qwen3.8-27b|qwen3.8-27b-iq4r-l-v4.rad"
   "qwen3.8-flash-next|qwen3.8-next-flash-iqr-v4.rad"
-  "qwen4-35b-a3b-iq4r-v4|qwen4-35b-a3b-iq4r-v4-df2.rad"
-  "qwen4-35b-a3b-iq5r-s-v4|qwen4-35b-a3b-iq5r-s-v4-df2.rad"
+  "qwen4-35b-a3b-iq4r-v4|qwen4-35b-a3b-iq4r-v4-df2-1215.rad"
+  "qwen4-35b-a3b-iq5r-s-v4|qwen4-35b-a3b-iq5r-s-v4-df2-1215.rad"
   "minicpm5-2b|minicpm5-2b-iq8r.rad"
   "gemma4-12b|gemma4-12b-i8g.rad"
 )
@@ -42,11 +42,12 @@ declare -A MODEL_URLS=(
   ["qwen3.8-next-flash-iqr-v4.rad"]="https://huggingface.co/StillDeadcode/qwen3.8-next-flash-iqr-v4/resolve/main/qwen3.8-next-flash-iqr-v4.rad"
   ["minicpm5-2b-iq8r.rad"]="https://huggingface.co/StillDeadcode/minicpm5-2b-iq8r/resolve/main/minicpm5-2b-iq8r.rad"
   ["gemma4-12b-i8g.rad"]="https://huggingface.co/keptn/gemma4-12b-i8g/resolve/main/gemma4-12b-i8g.rad"
-  # StillDeadcode publishes every rung of this model in one repo (the "-df2" suffix is the bundled
-  # DFlash2 drafter, not a separate file). The single-rung community conversions (zihaomu, davetha)
+  # StillDeadcode publishes every rung of this model in one repo (the "-df2-1215" suffix is the
+  # bundled DFlash2 drafter repacked from the 1215 draft release, not a separate file; the repo's
+  # containers are named accordingly). The single-rung community conversions (zihaomu, davetha)
   # are the same bytes as radiance's own validated export but predate the 2.6.0 container format.
-  ["qwen4-35b-a3b-iq4r-v4-df2.rad"]="https://huggingface.co/StillDeadcode/qwen4-35b-a3b-iqr-v4/resolve/main/qwen4-35b-a3b-iq4r-v4-df2.rad"
-  ["qwen4-35b-a3b-iq5r-s-v4-df2.rad"]="https://huggingface.co/StillDeadcode/qwen4-35b-a3b-iqr-v4/resolve/main/qwen4-35b-a3b-iq5r-s-v4-df2.rad"
+  ["qwen4-35b-a3b-iq4r-v4-df2-1215.rad"]="https://huggingface.co/StillDeadcode/qwen4-35b-a3b-iqr-v4/resolve/main/qwen4-35b-a3b-iq4r-v4-df2-1215.rad"
+  ["qwen4-35b-a3b-iq5r-s-v4-df2-1215.rad"]="https://huggingface.co/StillDeadcode/qwen4-35b-a3b-iqr-v4/resolve/main/qwen4-35b-a3b-iq5r-s-v4-df2-1215.rad"
 )
 # Serve keys beyond the generic max-model-len / max-num-seqs / kv-cache-dtype trio,
 # keyed by .rad filename. The Flash-Next values are radiance's one-card fleet config
@@ -62,13 +63,13 @@ declare -A MODEL_URLS=(
 # Flash-Next, and each extra sequence costs ~63 MiB of VRAM state plus its share of the KV.
 declare -A MODEL_MAX_MODEL_LEN=(
   ["qwen3.8-next-flash-iqr-v4.rad"]=200000
-  ["qwen4-35b-a3b-iq4r-v4-df2.rad"]=262144
-  ["qwen4-35b-a3b-iq5r-s-v4-df2.rad"]=262144
+  ["qwen4-35b-a3b-iq4r-v4-df2-1215.rad"]=262144
+  ["qwen4-35b-a3b-iq5r-s-v4-df2-1215.rad"]=262144
 )
 declare -A MODEL_MAX_NUM_SEQS=(
   ["qwen3.8-next-flash-iqr-v4.rad"]=4
-  ["qwen4-35b-a3b-iq4r-v4-df2.rad"]=1
-  ["qwen4-35b-a3b-iq5r-s-v4-df2.rad"]=1
+  ["qwen4-35b-a3b-iq4r-v4-df2-1215.rad"]=1
+  ["qwen4-35b-a3b-iq5r-s-v4-df2-1215.rad"]=1
 )
 declare -A MODEL_EXTRA=(
   # Fleet config is written for a 61-64 GB host; its 43000 MiB expert pool does not fit a 32 GiB
@@ -92,11 +93,11 @@ declare -A MODEL_EXTRA=(
   # a 29K-token prefix cost 3.4 s to first token instead of 0.07 s (radiance docs/GUIDE.md).
   # num-speculative-tokens: this model accepts only depths 0, 1, 3 and 7 — depth 2 (and anything
   # else, e.g. 4) crashes it — and 3 gives the best decode throughput of those, with 0 (drafting
-  # off) the slowest. The container ships the DFlash2 drafter (the "-df2" suffix).
-  ["qwen4-35b-a3b-iq4r-v4-df2.rad"]="    ngram-placement: disk
+  # off) the slowest. The container ships the DFlash2 drafter (the "-df2-1215" suffix).
+  ["qwen4-35b-a3b-iq4r-v4-df2-1215.rad"]="    ngram-placement: disk
     checkpoint-slots: 32
     num-speculative-tokens: 3"
-  ["qwen4-35b-a3b-iq5r-s-v4-df2.rad"]="    ngram-placement: disk
+  ["qwen4-35b-a3b-iq5r-s-v4-df2-1215.rad"]="    ngram-placement: disk
     checkpoint-slots: 32
     num-speculative-tokens: 3"
 )
