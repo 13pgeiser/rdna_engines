@@ -11,6 +11,7 @@ CHOICES=(
   "qwen3.8:27b-mq4-xts|qwen3.8:27b-mq4-xts"
   "qwen3.6:35b-a3b|qwen3.6:35b-a3b"
   "ornith-1.5:35b-a3b|ornith-1.5:35b-a3b"
+  "qwen4:35b-a3b-mq4-xts|qwen4:35b-a3b-mq4-xts"
 )
 MENU_TITLE="hipfire model selection (runs on the AMD Radeon GPU via ROCm):"
 MODEL_DEFAULT_INDEX=1 # qwen3.8:27b-mq4-xts
@@ -40,7 +41,8 @@ fi
 # Spec-decode passthrough for `hipfire serve --spec` (off|auto|ngram|mtp|
 # dflash|dspark). Empty = the registry/config default. Qwen3.5-class models
 # (ornith, qwen3.6:35b-a3b) ship an MTP head but `auto` stays AR (no measured
-# AR floor); HIPFIRE_SPEC=mtp opts in.
+# AR floor); qwen4:35b-a3b-mq4-xts auto-arms MTP on gfx1201 but stays AR on
+# gfx1152. HIPFIRE_SPEC=mtp opts in.
 SPEC_ARGS=()
 if [ -n "${HIPFIRE_SPEC:-}" ]; then
   SPEC_ARGS=(--spec "$HIPFIRE_SPEC")
