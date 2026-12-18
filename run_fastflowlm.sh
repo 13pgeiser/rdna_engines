@@ -20,6 +20,7 @@ set -euo pipefail
 FLM_DIR="FastFlowLM"
 IMAGE_BUILDER="fastflowlm:builder"
 IMAGE_RUNTIME="fastflowlm:runtime"
+SERVER_NAME="flm_server"
 
 # Shared helpers (DEFAULT_PORT, select_model, preflights) -- sourced before the
 # PORT default is read so `set -u` does not trip on the unset DEFAULT_PORT.
@@ -74,10 +75,7 @@ require_accel_device
 
 # 0. Clone FastFlowLM if not present (mirrors the hipfire / llama.cpp clones),
 #    then initialise git submodules (third_party/tokenizers-cpp is needed to configure).
-if [ ! -d "$FLM_DIR" ]; then
-  echo "Cloning $FLM_DIR ..."
-  git clone --recurse-submodules https://github.com/ROCm/FastFlowLM.git "$FLM_DIR"
-fi
+clone_repo "$FLM_DIR" "https://github.com/ROCm/FastFlowLM.git" --recurse-submodules
 if [ -d "$FLM_DIR/.git" ]; then
   (cd "$FLM_DIR" && git submodule update --init --recursive >/dev/null 2>&1)
 fi
@@ -116,11 +114,15 @@ ENTRYPOINT ["/opt/fastflowlm/bin/flm"]
 CMD ["serve", "--host", "0.0.0.0", "--port", "52625"]
 DOCKER
   docker rm -f "$FLM_STAGE" >/dev/null 2>&1 || true
+  # Create the NPU cache dir up front: docker would otherwise auto-create a
+  # missing bind source root-owned, and the unprivileged builder user below
+  # cannot write into it (EACCES).
+  mkdir -p "$PWD/$NPU_CACHE"
   docker run --name "$FLM_STAGE" \
     --user root \
     -e CMAKE_BUILD_PARALLEL_LEVEL="$(nproc)" \
     -e NPU_CACHE_HOME=/root/.npu/cache \
-    -v "$PWD/FastFlowLM:/src" \
+    -v "$PWD/$FLM_DIR:/src" \
     "$IMAGE_BUILDER" \
     bash -eu -c 'cmake -S /src/src -B /src/src/build --preset linux-default -DFLM_USE_HRX=OFF && cmake --build /src/src/build -j"$CMAKE_BUILD_PARALLEL_LEVEL" && cmake --install /src/src/build'
   docker cp "$FLM_STAGE:/opt/fastflowlm" "$FLM_BUILD_CTX"
@@ -148,82 +150,17 @@ docker run --rm --name flm_pull \
 # 4. Serve the OpenAI-compatible API on $PORT with the NPU passed through.
 #    --ctx-len defaults to the model's max context; override with FLM_CTX_LEN.
 CTX_LEN="${FLM_CTX_LEN:-${MODEL_CTX[$MODEL_TAG]:-32768}}"
-stop_server flm_server
-require_free_port "$PORT"
 
-# Expose only the served tag to /v1/models so Open WebUI shows just that one
-# (FastFlowLM otherwise lists its whole catalog). FLM reads the catalog from
-# FLM_CONFIG_PATH (see common/utils.cpp find_model_list). FLM_MODEL_LIST points
-# FLM at a model_list.json of your own; unset -> derive one for $MODEL_TAG from
-# the catalog, keeping the served entry verbatim (so load/serve is unchanged)
-# plus any base_model it depends on. The temp catalog is mounted read-only.
-if [ -n "${FLM_MODEL_LIST:-}" ]; then
-  TRIMMED_MODEL_LIST="${FLM_MODEL_LIST}"
-  [ -f "$TRIMMED_MODEL_LIST" ] || die "FLM_MODEL_LIST '$TRIMMED_MODEL_LIST' not found."
-else
-  # In DAEMON mode the container runs detached, so this file must outlive the
-  # launcher: use a stable path inside the gitignored FastFlowLM clone (and skip
-  # the EXIT cleanup). The foreground mode below keeps the original temp-file
-  # behavior.
-  if [ "${DAEMON:-0}" = "1" ]; then
-    TRIMMED_MODEL_LIST="$PWD/$FLM_DIR/.flm-model-list.${MODEL_TAG//:/-}.json"
-  else
-    TRIMMED_MODEL_LIST="$(mktemp "$PWD/.flm-model-list.XXXXXX")"
-  fi
-  python3 - "$TRIMMED_MODEL_LIST" "$MODEL_TAG" "$FLM_DIR/src/model_list.json" <<'PY'
-import json, sys
-out_path, tag, catalog_path = sys.argv[1], sys.argv[2], sys.argv[3]
-with open(catalog_path) as f:
-    catalog = json.load(f)
-models, seen, stack = {}, set(), [tag]
-while stack:
-    t = stack.pop()
-    family, _, size = t.partition(":")
-    subset = catalog.get("models", {}).get(family)
-    if not subset or size not in subset:
-        sys.exit(f"model '{t}' not found in {catalog_path}")
-    entry = subset[size]
-    models.setdefault(family, {})[size] = entry
-    base = entry.get("base_model")
-    if base and base not in seen:
-        stack.append(base)
-    seen.add(t)
-with open(out_path, "w") as f:
-    json.dump({"model_path": catalog["model_path"], "models": models}, f, indent=1)
-PY
-  # Foreground runs clean up their temp model list; DAEMON runs keep it so the
-  # detached container (and a post-reboot restart) can keep mounting it.
-  if [ "${DAEMON:-0}" != "1" ]; then
-    trap 'rm -f "$TRIMMED_MODEL_LIST"' EXIT
-  fi
-fi
-echo "Serving $MODEL_TAG; /v1/models exposes only it (Open WebUI shows one model)."
-
-# DAEMON=1 -> detached, managed by Docker's restart policy (survives host reboot);
-# default keeps the original foreground/self-removing behavior.
-if [ "${DAEMON:-0}" = "1" ]; then
-  RUN_MODE=(--restart unless-stopped -d)
-else
-  RUN_MODE=(--rm)
-fi
-docker run \
-  --name flm_server --init \
-  --user root \
-  "${RUN_MODE[@]}" \
-  --cap-add=IPC_LOCK \
-  --ulimit memlock=-1:-1 \
-  --device /dev/accel/accel0 \
-  --security-opt seccomp=unconfined \
-  -e FLM_MODEL_PATH=/root/.config/flm \
-  -e FLM_CONFIG_PATH="/flm-config/model_list.json" \
-  -e NPU_CACHE_HOME=/root/.npu/cache \
-  -v "$DATA_DIR":/root/.config/flm \
-  -v "$PWD/$NPU_CACHE":/root/.npu/cache \
-  -v "${TRIMMED_MODEL_LIST}:/flm-config/model_list.json:ro" \
-  -p "$PORT:$PORT" \
-  "$IMAGE_RUNTIME" \
-  serve "$MODEL_TAG" --host 0.0.0.0 --port "$PORT" --ctx-len "$CTX_LEN"
-echo "OpenAI-compatible API: http://127.0.0.1:${PORT}/v1"
-if [ "${DAEMON:-0}" = "1" ]; then
-  echo "Detached as flm_server (restart=unless-stopped); follow logs with: docker logs -f flm_server"
-fi
+# Engine-specific env for the shared serve_npu: the FLM config/model paths inside
+# the runtime image. TRIM_MODEL_BASES=1 -> keep the served entry's base_model
+# chain in the trimmed registry (FLM resolves the model through those entries).
+# The trimmed registry is exposed at FLM_CONFIG_PATH so /v1/models lists only
+# the served tag (FastFlowLM otherwise lists its whole catalog; FLM reads it via
+# find_model_list). An explicit FLM_MODEL_LIST pointing at your own registry
+# wins instead (see serve_npu in common.sh).
+NPU_RUN_ENV=(
+  -e FLM_MODEL_PATH=/root/.config/flm
+)
+TRIM_MODEL_BASES=1
+serve_npu "$FLM_DIR" "FLM_CONFIG_PATH" "/flm-config/model_list.json" \
+  "/root/.config/flm" ".flm-model-list" "$IMAGE_RUNTIME"

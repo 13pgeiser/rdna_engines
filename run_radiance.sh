@@ -72,6 +72,9 @@ declare -A MODEL_MAX_NUM_SEQS=(
   ["qwen4-35b-a3b-iq5r-s-v4-df2-1215.rad"]=1
 )
 declare -A MODEL_EXTRA=(
+  # INVARIANT: each value below is pasted verbatim into the YAML config and must
+  # carry the 4-space indent of the models entry; changing the indent here would
+  # break the generated config.
   # Fleet config is written for a 61-64 GB host; its 43000 MiB expert pool does not fit a 32 GiB
   # one. The amdgpu driver caps pinned memory at roughly RAM - RAM/64 - 1.5 GiB (~30.3 GiB here),
   # and the pool competes with prefix-cache-mib, the per-sequence recurrent state and the PLE
@@ -127,11 +130,8 @@ MODEL_NAME="$MODEL_TAG"
 MAX_MODEL_LEN="${RADIANCE_MAX_MODEL_LEN:-${MODEL_MAX_MODEL_LEN[$MODEL_NAME]:-262144}}"
 MAX_NUM_SEQS="${MAX_NUM_SEQS:-${MODEL_MAX_NUM_SEQS[$MODEL_NAME]:-1}}"
 
-# 1. Clone radiance if not present
-if [ ! -d "$RADIANCE_DIR" ]; then
-  echo "Cloning $RADIANCE_DIR ..."
-  git clone https://codeberg.org/StillDeadcode/radiance.git "$RADIANCE_DIR"
-fi
+# 1. Clone radiance if not present (mirrors the llama.cpp clones, see common.sh)
+clone_repo "$RADIANCE_DIR" "https://codeberg.org/StillDeadcode/radiance.git"
 
 # 2. Build the image locally from the clone. The context is the working tree (the
 #    repo's .dockerignore drops build/, .git, *.rad, so this is as clean as a
@@ -150,7 +150,6 @@ docker buildx build --progress=plain \
 # 3. Download the model if it is not present yet (fetch on demand via MODEL_URLS)
 MODEL_DIR="$MODELS_DIR"
 download_model "$MODEL_NAME"
-
 # 4. Run the server (GPU passthrough + OpenAI-compatible API on $PORT)
 PORT="${PORT:-${DEFAULT_PORT}}"
 # radiance >= 2.0 serves from a YAML config file only; the old command-line flags are gone.
@@ -179,11 +178,7 @@ require_free_port "$PORT"
 docker run --rm --name radiance_server \
   --init \
   --ulimit memlock=-1:-1 \
-  --device /dev/kfd \
-  --device /dev/dri \
-  --group-add "$(getent group render | cut -d: -f3)" \
-  --group-add "$(getent group video | cut -d: -f3)" \
-  --security-opt seccomp=unconfined \
+  "${GPU_DEVICE_ARGS[@]}" \
   -v "$MODELS_DIR":/models:ro \
   -v "$CONFIG_FILE":/config.yaml:ro \
   -p "$PORT:$PORT" \

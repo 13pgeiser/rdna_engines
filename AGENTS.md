@@ -64,17 +64,30 @@ the Open WebUI UI, which lists the backend's models via `OPENAI_API_BASE_URL`.
   backend's `/v1/models` to the one selected model, so Open WebUI shows a single
   entry instead of the engine's whole catalog. `OFLM_MODEL_LIST` / `FLM_MODEL_LIST`
   point at a ready-made registry; otherwise each launcher derives a trimmed one
-  from its engine's catalog for the served tag.
+  from its engine's catalog for the served tag. In `DAEMON=1` mode the derived
+  file lives at a stable path (`.flm-model-list.<tag>.json` /
+  `.oflm-model-list.<tag>.json` in the repo root) and outlives the launcher:
+  repeated model switches accumulate one file per tag with no automatic cleanup,
+  and each running container bind-mounts its own file for its lifetime. Delete
+  stale files by hand (`rm .flm-model-list.*.json`).
 - Open WebUI: `OPENWEBUI_PORT` (host port for the UI + proxied API, default 3001),
   `OPENAI_API_BASE_URL` (upstream backend the webui proxies to, default
-  `http://host.docker.internal:9931/v1`), `OPENAI_API_KEY`, `WEBUI_AUTH`,
-  `OPENWEBUI_SLIM` (build arg, default false -> slim requirements).
+  `http://host.docker.internal:9931/v1`), `OPENAI_API_KEY`, `WEBUI_AUTH`
+  (defaults to `false`: the webui and the backend it proxies are unauthenticated
+  -- the launcher warns about this), `OPENWEBUI_SLIM` (build arg, default false
+  -> slim requirements). The launcher also warns (without failing) when no
+  backend is listening on the proxied port.
 
 ## Shared helpers (`common.sh`)
 - `die` — shared error exit (preflights / validation).
 - `DEFAULT_PORT` (9931) — single source of truth for the API port.
 - `stop_server <name>` — idempotent stale-container removal before a fresh run.
 - `require_free_port <port>` — fail early if the API port is taken.
+- `GPU_DEVICE_ARGS` — the `/dev/kfd` + `/dev/dri` + `seccomp=unconfined` docker
+  flags shared by the three ROCm/HIP launchers (llama.cpp ROCm, hipfire, radiance).
+- `clone_repo <dir> <url> [git-args...]` — idempotent clone used by every launcher.
+- `trim_model_list` + `serve_npu` — the shared NPU serve flow (trimmed registry,
+  NPU device passthrough, `DAEMON=1` handling) used by both NPU launchers.
 - `deploy_llama` — shared clone -> build -> download -> serve flow for the two
   llama.cpp launchers (they only set backend-specific globals beforehand).
 
@@ -84,12 +97,16 @@ the Open WebUI UI, which lists the backend's models via `OPENAI_API_BASE_URL`.
   engine on a different port.
 - **GPU engines** need `/dev/dri` and `video`/`render` group membership.
   **Every ROCm/HIP engine also needs `/dev/kfd` + `--security-opt
-  seccomp=unconfined`** — llama.cpp ROCm (`run_llama_rocm.sh`), hipfire and
-  radiance. `/dev/dri` alone is not enough: ROCm enumerates agents through
-  kfd, so a `/dev/dri`-only llama.cpp container logs `ggml_cuda_init: failed to
-  initialize ROCm: no ROCm-capable device is detected` and then serves from the
-  CPU (no error, just unusably slow). Vulkan (`run_llama_vulkan.sh`) is the one
-  GPU launcher that only needs `/dev/dri`.
+  seccomp=unconfined`** — the shared `GPU_DEVICE_ARGS` array in `common.sh`
+  (used by llama.cpp ROCm, hipfire and radiance) passes all three. No
+  `--group-add` is needed: docker maps the container's root user to the host
+  user's supplementary groups by default, and hipfire's entrypoint grants the
+  host device GIDs itself before dropping to uid 1000. `/dev/dri` alone is not
+  enough: ROCm enumerates agents through kfd, so a `/dev/dri`-only llama.cpp
+  container logs `ggml_cuda_init: failed to initialize ROCm: no ROCm-capable
+  device is detected` and then serves from the CPU (no error, just unusably
+  slow). Vulkan (`run_llama_vulkan.sh`) is the one GPU launcher that only needs
+  `/dev/dri`.
 - **NPU engines** need the amdxdna driver + AMD XRT stack (`/dev/accel/accel0`)
   and run with `IPC_LOCK` + memlock ulimits. They compute on the NPU, not the
   GPU.

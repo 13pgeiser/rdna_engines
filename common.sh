@@ -52,7 +52,8 @@ select_model() {
         valid+="${e#*|}, "
       done
       valid="${valid%, }"
-      die "unknown model override '$override' (valid: $valid)."
+      die "unknown model override '$override' (valid model tags: $valid)." \
+        "Note: the menu shows labels; the override takes the tag after the |."
     fi
     MODEL_TAG="$override"
     echo "Selected model: $MODEL_TAG"
@@ -93,8 +94,12 @@ run_interactive() {
   if [ -t 0 ] && [ -t 1 ]; then
     "$@"
   else
-    local extra=("${@:2}")
-    script -qec "$1 ${extra[*]}" /dev/null
+    # `script -c` re-parses the command through `sh -c`, so a plain "${@:2}"
+    # join would word-split / eat quotes in arguments containing spaces.
+    # printf %q quotes every argument so the re-parse round-trips exactly.
+    local quoted=""
+    printf -v quoted '%q ' "$@"
+    script -qec "${quoted% }" /dev/null
   fi
 }
 
@@ -124,6 +129,35 @@ declare -A MODEL_EXTRA_ARGS=()
 # Remove a stale server container before a new one is started (idempotent).
 stop_server() {
   docker rm -f "$1" >/dev/null 2>&1 || true
+}
+
+# GPU_DEVICE_ARGS -- docker device flags for a container that computes on the
+# AMD GPU through ROCm/HIP (/dev/kfd + /dev/dri), shared by run_llama_rocm.sh,
+# run_hipfire.sh and run_radiance.sh. /dev/dri alone is not enough: ROCm
+# enumerates agents through kfd, and seccomp=unconfined is required for the
+# compute queues. No --group-add here: docker maps the container's root user to
+# the host user's supplementary groups (video/render) by default; hipfire's
+# entrypoint grants the host device GIDs itself before dropping to uid 1000.
+# Consumed by the launchers that source this file (run_llama_rocm.sh,
+# run_hipfire.sh, run_radiance.sh); the dynamic source path is not visible to
+# the checker.
+# shellcheck disable=SC2034
+GPU_DEVICE_ARGS=(
+  --device /dev/kfd
+  --device /dev/dri
+  --security-opt seccomp=unconfined
+)
+
+# clone_repo <dir> <url> [git-args...]
+# Clone <url> into <dir> if the directory is not present yet (idempotent).
+# Extra git-args (e.g. --recurse-submodules) are passed to the clone.
+clone_repo() {
+  local dir="$1" url="$2"
+  shift 2
+  if [ ! -d "$dir" ]; then
+    echo "Cloning $dir ..."
+    git clone "$@" "$url" "$dir"
+  fi
 }
 
 # require_free_port <port>
@@ -331,8 +365,9 @@ download_model() {
 # run_llama_server
 # Run the backend server with the GPU passed through. EXTRA_RUN_ARGS holds the
 # per-backend device flags (e.g. --device /dev/dri).
-# --parallel: single user, 1 slot; llama.cpp's default (auto) is 4 slots with a
-# unified KV pool, splitting the card across sequences that never exist here.
+# --parallel: single user, 1 slot (LLAMA_PARALLEL overrides); llama.cpp's
+# default (auto) is 4 slots with a unified KV pool, splitting the card across
+# sequences that never exist here.
 run_llama_server() {
   stop_server "$SERVER_NAME"
   require_free_port "${PORT:-${DEFAULT_PORT}}"
@@ -361,7 +396,6 @@ run_llama_server() {
     --reasoning-format deepseek \
     -fa "${LLAMA_FA:-on}" -ctk "${LLAMA_CTK:-q8_0}" -ctv "${LLAMA_CTV:-q8_0}" \
     --batch-size "${LLAMA_BATCH_SIZE:-2048}" --ubatch-size "${LLAMA_UBATCH_SIZE:-512}" \
-    -np 2 --kv-unified \
     "${extra_args[@]}"
   echo "OpenAI-compatible API: http://127.0.0.1:${port}/v1"
 }
@@ -382,4 +416,128 @@ deploy_llama() {
   download_model "$MODEL_NAME"
   # 4. Run the backend server (PORT default 9931, shared with hipfire/OFLM -- run alone on it)
   run_llama_server
+}
+
+# --- NPU (FastFlowLM / OpenFlowLM) shared helpers ----------------------------
+# The two NPU launchers differ only in their engine directory, registry env var
+# names and container paths; the serve flow (device flags, trimmed model list,
+# DAEMON mode, NPU cache dir) is identical and lives here.
+
+# trim_model_list <out> <catalog> <tag> <hf_owner> <resolve_bases:0|1>
+# Write a registry exposing only <tag> (keeping the catalog's top-level keys --
+# defaults, hf_owner, ...) so Open WebUI lists just the served model instead of
+# the engine's whole catalog.
+#   resolve_bases=0 (OpenFlowLM): the entry verbatim; tags installed via
+#     `oflm add` (ornith, local GGUFs) are absent from the shipped catalog, so
+#     an empty model set is fine -- the settings.json overlay supplies the model.
+#   resolve_bases=1 (FastFlowLM): follow the entry's base_model chain and keep
+#     every base too, because FLM resolves the model through those entries.
+trim_model_list() {
+  local out="$1" catalog="$2" tag="$3" hf_owner="$4" resolve_bases="$5"
+  python3 - "$out" "$catalog" "$tag" "$hf_owner" "$resolve_bases" <<'PY'
+import json, sys
+out_path, catalog_path, tag, hf_owner, resolve_bases = sys.argv[1:6]
+with open(catalog_path) as f:
+    catalog = json.load(f)
+models, seen = {}, set()
+if resolve_bases == "1":
+    stack = [tag]
+    while stack:
+        t = stack.pop()
+        if t in seen:
+            continue
+        seen.add(t)
+        family, _, size = t.partition(":")
+        subset = catalog.get("models", {}).get(family)
+        if not subset or size not in subset:
+            sys.exit(f"model '{t}' not found in {catalog_path}")
+        entry = subset[size]
+        models.setdefault(family, {})[size] = entry
+        base = entry.get("base_model")
+        if base:
+            stack.append(base)
+else:
+    family, _, size = tag.partition(":")
+    subset = catalog.get("models", {}).get(family)
+    if subset and size in subset:
+        models[family] = {size: subset[size]}
+trimmed = {**catalog, "models": models, "hf_owner": hf_owner}
+with open(out_path, "w") as f:
+    json.dump(trimmed, f, indent=1)
+PY
+}
+
+# serve_npu <engine_dir> <config_env_var> <config_container_path> <data_container_path> <list_prefix> <image>
+# Shared serve step for the two NPU launchers: preflight the port, expose only
+# the served tag through a trimmed registry (see trim_model_list), then run the
+# container with the NPU device passed through. The trimmed registry is mounted
+# read-only at <config_container_path> and pointed at by <config_env_var>
+# (FLM_CONFIG_PATH / OFLM_CONFIG_PATH); <engine_dir>/src/model_list.json is the
+# shipped catalog it is trimmed from; the engine's model data dir mounts at
+# <data_container_path>. <list_prefix> is the trimmed-list file-name prefix
+# (".flm-model-list" / ".oflm-model-list"); its uppercased form is the caller's
+# registry override env var (FLM_MODEL_LIST / OFLM_MODEL_LIST) and wins when it
+# points at a file. In DAEMON=1 mode the file lives at a stable path inside the
+# engine clone and outlives the launcher (repeated switches accumulate one file
+# per tag); in foreground mode a temp file is cleaned up on exit. See AGENTS.md.
+# Reads globals set by the caller: MODEL_TAG, CTX_LEN, DATA_DIR, PORT, NPU_CACHE,
+# SERVER_NAME, TRIM_MODEL_BASES (0/1, see trim_model_list) and NPU_RUN_ENV (an
+# array of engine-specific `-e VAR=...` entries, e.g. FLM_MODEL_PATH).
+serve_npu() {
+  local engine_dir="$1" config_env_var="$2" config_path="$3" data_path="$4" list_prefix="$5" image="$6"
+
+  stop_server "$SERVER_NAME"
+  require_free_port "$PORT"
+  # Docker auto-creates a missing bind source as root, which the unprivileged
+  # build/runtime writes into the NPU cache then hit EACCES on; create it here
+  # (host-owned) so the mount always lands on an existing directory.
+  mkdir -p "$NPU_CACHE"
+
+  local trimmed_list override_var
+  override_var="$(printf '%s' "${list_prefix#.}" | tr 'a-z-' 'A-Z_')"
+  if [ -n "${!override_var:-}" ]; then
+    trimmed_list="${!override_var}"
+    [ -f "$trimmed_list" ] || die "$override_var '$trimmed_list' not found."
+  elif [ "${DAEMON:-0}" = "1" ]; then
+    # Detached container: the file must outlive the launcher (and a post-reboot
+    # restart), so use a stable, gitignored path inside the engine clone
+    # instead of a temp file.
+    trimmed_list="$PWD/$engine_dir/$list_prefix.${MODEL_TAG//:/-}.json"
+  else
+    trimmed_list="$(mktemp "$PWD/$list_prefix.XXXXXX")"
+    # The trap runs after the function returns, so the path must live in a
+    # global (a local would be gone -- and unbound under set -u -- by then).
+    NPU_TRIMMED_LIST="$trimmed_list"
+    trap 'rm -f "$NPU_TRIMMED_LIST"' EXIT
+  fi
+  trim_model_list "$trimmed_list" "$engine_dir/src/model_list.json" \
+    "$MODEL_TAG" "${OFLM_HF_OWNER:-}" "${TRIM_MODEL_BASES:-0}"
+
+  local run_mode=()
+  if [ "${DAEMON:-0}" = "1" ]; then
+    run_mode=(--restart unless-stopped -d)
+  else
+    run_mode=(--rm)
+  fi
+  docker run \
+    --name "$SERVER_NAME" --init \
+    --user root \
+    "${run_mode[@]}" \
+    --cap-add=IPC_LOCK \
+    --ulimit memlock=-1:-1 \
+    --device /dev/accel/accel0 \
+    --security-opt seccomp=unconfined \
+    -e "$config_env_var=$config_path" \
+    -e NPU_CACHE_HOME=/root/.npu/cache \
+    "${NPU_RUN_ENV[@]}" \
+    -v "$DATA_DIR":"$data_path" \
+    -v "$PWD/$NPU_CACHE":/root/.npu/cache \
+    -v "$trimmed_list":"$config_path":ro \
+    -p "$PORT:$PORT" \
+    "$image" \
+    serve "$MODEL_TAG" --host 0.0.0.0 --port "$PORT" --ctx-len "$CTX_LEN"
+  echo "OpenAI-compatible API: http://127.0.0.1:${PORT}/v1"
+  if [ "${DAEMON:-0}" = "1" ]; then
+    echo "Detached as $SERVER_NAME (restart=unless-stopped); follow logs with: docker logs -f $SERVER_NAME"
+  fi
 }

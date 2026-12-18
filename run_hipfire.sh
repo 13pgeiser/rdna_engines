@@ -32,10 +32,12 @@ PORT="${PORT:-${DEFAULT_PORT}}" # same as llama.cpp -- run alone on it
 # bandwidth cost of q8, and the tax compounds every decode step on a
 # memory-bandwidth-bound APU. Default it to q8 there; gfx1201 keeps fp8.
 # An explicit HIPFIRE_KV_MODE in the environment wins.
-if [ "${HIPFIRE_KV_MODE:-}" = "" ] && [ "$GPU_ARCH" = "gfx1152" ]; then
-  HIPFIRE_KV_MODE="q8"
-else
-  HIPFIRE_KV_MODE="fp8"
+if [ -z "${HIPFIRE_KV_MODE:-}" ]; then
+  if [ "$GPU_ARCH" = "gfx1152" ]; then
+    HIPFIRE_KV_MODE="q8"
+  else
+    HIPFIRE_KV_MODE="fp8"
+  fi
 fi
 
 # Spec-decode passthrough for `hipfire serve --spec` (off|auto|ngram|mtp|
@@ -51,11 +53,8 @@ fi
 select_model "$MODEL_DEFAULT_INDEX" "${1:-}" "${HIPFIRE_MODEL:-}"
 MODEL_NAME="$MODEL_TAG"
 
-# 1. Clone hipfire if not present
-if [ ! -d "$HIPFIRE_DIR" ]; then
-  echo "Cloning $HIPFIRE_DIR ..."
-  git clone https://github.com/warpfront/hipfire.git "$HIPFIRE_DIR"
-fi
+# 1. Clone hipfire if not present (mirrors the llama.cpp clones, see common.sh)
+clone_repo "$HIPFIRE_DIR" "https://github.com/warpfront/hipfire.git"
 
 # 2. Build the image locally from the clone (full carries hipcc; gfx1152 is
 #    JIT-only and compiles its kernels at serve time, so the runtime target
@@ -81,11 +80,7 @@ require_free_port "${PORT:-${DEFAULT_PORT}}"
 docker run --rm --name "$SERVER_NAME" \
   --init \
   --network host \
-  --device /dev/kfd \
-  --device /dev/dri \
-  --group-add "$(getent group render | cut -d: -f3)" \
-  --group-add "$(getent group video | cut -d: -f3)" \
-  --security-opt seccomp=unconfined \
+  "${GPU_DEVICE_ARGS[@]}" \
   --env "HIPFIRE_KV_MODE=${HIPFIRE_KV_MODE}" \
   -v "$MODELS_DIR":/home/hipfire/.hipfire/models \
   -v "${SERVER_NAME}-kcache-compiled":/home/hipfire/.hipfire/bin/kernels/compiled \

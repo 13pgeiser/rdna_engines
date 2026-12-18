@@ -35,11 +35,30 @@ WEBUI_AUTH="${WEBUI_AUTH:-false}" # local single-user box: no login wall
 # an AMD GPU, which the backend launchers enforce via require_gpu (gfx1152 / gfx1201).
 require_gpu gfx1152 gfx1201
 
-# 1. Clone open-webui if not present.
-if [ ! -d "$OPENWEBUI_DIR" ]; then
-  echo "Cloning $OPENWEBUI_DIR ..."
-  git clone https://github.com/open-webui/open-webui.git "$OPENWEBUI_DIR"
+# Best-effort probe of the upstream backend (warning only): the webui starts
+# fine even when nothing listens there, and then fails every request.
+backend_host_port="${OPENAI_API_BASE_URL#*://}"
+backend_host_port="${backend_host_port%%/*}"
+backend_host="${backend_host_port%%:*}"
+backend_port="${backend_host_port##*:}"
+if [ "$backend_host" = "$backend_host_port" ]; then
+  backend_port="$PORT"
 fi
+if ! (exec 3<>"/dev/tcp/$backend_host/$backend_port") 2>/dev/null; then
+  echo "WARNING: no backend detected at $OPENAI_API_BASE_URL -- the webui will start but" >&2
+  echo "WARNING: every request will fail until an engine (llama.cpp / hipfire / radiance)" >&2
+  echo "WARNING: is running on port $PORT (or set OPENAI_API_BASE_URL)." >&2
+fi
+
+# WEBUI_AUTH defaults to false: the webui (and the backend it proxies) are
+# unauthenticated on this box. Only reachable from localhost here, but do not
+# expose OPENWEBUI_PORT beyond it without WEBUI_AUTH=true + OPENAI_API_KEY.
+if [ "$WEBUI_AUTH" = "false" ]; then
+  echo "WARNING: WEBUI_AUTH=false -- no login wall on the webui or the proxied API." >&2
+fi
+
+# 1. Clone open-webui if not present (mirrors the other launchers, see common.sh).
+clone_repo "$OPENWEBUI_DIR" "https://github.com/open-webui/open-webui.git"
 
 # 2. Build the image locally from the clone. Multi-stage build (node frontend +
 #    python backend); USE_SLIM=true uses the slim requirements and drops the

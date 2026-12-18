@@ -17,7 +17,7 @@ IMAGE_NAME="local/llama.cpp:server-vulkan"
 MODEL_DIR="/models/gguf"
 SERVER_NAME="llama-vulkan-server"
 # llama.cpp serves over Vulkan through /dev/dri.
-EXTRA_RUN_ARGS=(--device /dev/dri:/dev/dri)
+EXTRA_RUN_ARGS=(--device /dev/dri)
 
 select_llama_model Vulkan "${1:-}"
 MODEL_NAME="$MODEL_TAG"

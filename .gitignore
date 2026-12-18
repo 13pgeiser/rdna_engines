@@ -8,3 +8,5 @@ npu-cache/
 # trimmed model lists mounted into the NPU runtimes to expose one model to Open WebUI
 .oflm-model-list.*
 .flm-model-list.*
+# staging dirs for `oflm add` GGUF-direct installs (left behind if interrupted)
+.oflm-gguf.*

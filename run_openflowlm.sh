@@ -22,6 +22,7 @@ set -euo pipefail
 
 OFLM_DIR="OpenFlowLM-Next"
 IMAGE_RUNTIME="openflowlm:runtime"
+SERVER_NAME="oflm_server"
 
 OFLM_HF_OWNER="${OFLM_HF_OWNER:-Atomic-Germ}" # both Atomic-Germ/ and FastFlowLM/ host the model
 
@@ -123,10 +124,7 @@ require_accel_device
 
 # 0. Clone OpenFlowLM-Next if not present (mirrors the hipfire / llama.cpp clones),
 #    then initialise git submodules (third_party/tokenizers-cpp is needed to configure).
-if [ ! -d "$OFLM_DIR" ]; then
-  echo "Cloning $OFLM_DIR ..."
-  git clone https://github.com/Atomic-Germ/OpenFlowLM-Next.git "$OFLM_DIR"
-fi
+clone_repo "$OFLM_DIR" "https://github.com/Atomic-Germ/OpenFlowLM-Next.git"
 if [ -d "$OFLM_DIR/.git" ]; then
   (cd "$OFLM_DIR" && git submodule update --init --recursive >/dev/null 2>&1)
 fi
@@ -140,6 +138,10 @@ fi
 #    in the foreground; backgrounding it fails on that flag.
 if [ ! -f "$DEB_BUILT" ] || [ "${OFLM_REBUILD:-0}" = "1" ]; then
   rm -rf "$OFLM_DIR/build"
+  # Create the NPU cache dir up front: docker would otherwise auto-create a
+  # missing bind source root-owned, and build_in_docker.sh's unprivileged
+  # container user cannot write into it (EACCES).
+  mkdir -p "$PWD/$NPU_CACHE"
   echo "Building builder image + packaging .deb (first run is slow: mlir-aie toolchain)..."
   (cd "$OFLM_DIR" && NPU_CACHE_HOME="$PWD/$NPU_CACHE" run_interactive ./build_in_docker.sh linux-package-deb)
   : >"$DEB_BUILT"
@@ -157,7 +159,7 @@ docker build --target runtime -f "$OFLM_DIR/Dockerfile" -t "$IMAGE_RUNTIME" "$OF
 #    the model is already installed, so only run it if the tag is not registered.
 docker rm -f oflm_pull 2>/dev/null || true
 if [[ "$MODEL_TAG" == ornith-* ]]; then
-  if grep -qwF "$MODEL_TAG" < <(docker run --rm -v "$DATA_DIR":/root/.config/oflm openflowlm:runtime \
+  if grep -qwF "$MODEL_TAG" < <(docker run --rm -v "$DATA_DIR":/root/.config/oflm "$IMAGE_RUNTIME" \
     list --filter installed 2>/dev/null); then
     echo "Model already installed: $MODEL_TAG"
   else
@@ -181,8 +183,11 @@ elif [[ -n "${OFLM_GGUF[$MODEL_TAG]:-}" ]]; then
   # repo (OFLM_GGUF_BASE) when the GGUF can't yield a BPE tokenizer itself.
   GGUF_SRC="${OFLM_GGUF[$MODEL_TAG]}"
   OFLM_GGUF_STAGE="$(mktemp -d "$PWD/.oflm-gguf.XXXXXX")"
+  # One trap per concern (bash runs them all on EXIT): the GGUF staging dir and
+  # the serve_npu temp registry (installed by the shared serve step below) each
+  # clean up their own file.
   trap 'rm -rf "$OFLM_GGUF_STAGE"' EXIT
-  if grep -qF "$MODEL_TAG" < <(docker run --rm -v "$DATA_DIR":/root/.config/oflm openflowlm:runtime \
+  if grep -qF "$MODEL_TAG" < <(docker run --rm -v "$DATA_DIR":/root/.config/oflm "$IMAGE_RUNTIME" \
     list --filter installed 2>/dev/null); then
     echo "GGUF already installed: $MODEL_TAG"
   else
@@ -238,53 +243,15 @@ fi
 # 4. Serve the OpenAI-compatible API on $PORT with the NPU passed through.
 #    --ctx-len defaults to the model's max context; override with OFLM_CTX_LEN.
 CTX_LEN="${OFLM_CTX_LEN:-${MODEL_CTX[$MODEL_TAG]:-32768}}"
-stop_server oflm_server
-require_free_port "$PORT"
 
-# Expose only the served tag to /v1/models so Open WebUI shows just that one
-# (OpenFlowLM otherwise lists its whole registry -- hence the huge dropdown).
-# OFLM reads the registry from OFLM_CONFIG_PATH (utils.cpp find_shipped_registry)
-# -- the same whole-registry override FastFlowLM uses with FLM_CONFIG_PATH. Build
-# a trimmed registry for $MODEL_TAG, keeping the shipped top-level keys (defaults,
-# hf_owner, ...) and dropping every other family. A `oflm add` overlay tag (ornith,
-# or a local GGUF via OFLM_GGUF) is absent from the shipped catalog, so its trimmed
-# registry ships no models and the user settings.json overlay supplies the served
-# model instead.
-if [ -n "${OFLM_MODEL_LIST:-}" ]; then
-  TRIMMED_MODEL_LIST="${OFLM_MODEL_LIST}"
-  [ -f "$TRIMMED_MODEL_LIST" ] || die "OFLM_MODEL_LIST '$TRIMMED_MODEL_LIST' not found."
-else
-  TRIMMED_MODEL_LIST="$(mktemp "$PWD/.oflm-model-list.XXXXXX")"
-  python3 - "$TRIMMED_MODEL_LIST" "$MODEL_TAG" "$OFLM_DIR/src/model_list.json" "$OFLM_HF_OWNER" <<'PY'
-import json, sys
-out_path, tag, catalog_path, hf_owner = sys.argv[1:5]
-with open(catalog_path) as f:
-    catalog = json.load(f)
-models = {}
-family, _, size = tag.partition(":")
-subset = catalog.get("models", {}).get(family)
-if subset and size in subset:
-    models[family] = {size: subset[size]}
-# overlay tag (e.g. ornith) -> empty shipped registry; the overlay provides it
-trimmed = {**catalog, "models": models, "hf_owner": hf_owner}
-with open(out_path, "w") as f:
-    json.dump(trimmed, f, indent=1)
-PY
-  trap 'rm -f "$TRIMMED_MODEL_LIST"; rm -rf "${OFLM_GGUF_STAGE:-}"' EXIT
-fi
-echo "Serving $MODEL_TAG; /v1/models exposes only it (Open WebUI shows one model)."
-
-docker run --rm --name oflm_server --init \
-  --cap-add=IPC_LOCK \
-  --ulimit memlock=-1:-1 \
-  --device /dev/accel/accel0 \
-  --security-opt seccomp=unconfined \
-  -e OFLM_HF_OWNER="$OFLM_HF_OWNER" \
-  -e OFLM_CONFIG_PATH="/oflm-config/model_list.json" \
-  -v "$DATA_DIR":/root/.config/oflm \
-  -v "$PWD/$NPU_CACHE":/root/.npu/cache \
-  -v "${TRIMMED_MODEL_LIST}:/oflm-config/model_list.json:ro" \
-  -p "$PORT:$PORT" \
-  "$IMAGE_RUNTIME" \
-  serve "$MODEL_TAG" --host 0.0.0.0 --port "$PORT" --ctx-len "$CTX_LEN"
-echo "OpenAI-compatible API: http://127.0.0.1:${PORT}/v1"
+# Engine-specific env for the shared serve_npu: the model owner and the runtime
+# config path inside the image. TRIM_MODEL_BASES=0 -> the trimmed registry keeps
+# only the served entry; `oflm add` overlay tags (ornith, local GGUFs) are absent
+# from the shipped catalog, so their registry ships no models and the
+# settings.json overlay supplies the served model instead.
+NPU_RUN_ENV=(
+  -e OFLM_HF_OWNER="$OFLM_HF_OWNER"
+)
+TRIM_MODEL_BASES=0
+serve_npu "$OFLM_DIR" "OFLM_CONFIG_PATH" "/oflm-config/model_list.json" \
+  "/root/.config/oflm" ".oflm-model-list" "$IMAGE_RUNTIME"
