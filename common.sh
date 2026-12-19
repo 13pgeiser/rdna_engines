@@ -192,6 +192,79 @@ require_free_port() {
   fi
 }
 
+# --- SearXNG shared helpers ---------------------------------------------------
+# Used by run_searxng.sh (standalone) and run_openwebui.sh (bundled web-search
+# backend for the webui's RAG web search). The caller must set: SEARXNG_IMAGE,
+# SEARXNG_PORT (host port; the container itself listens on 8080) and
+# SEARXNG_CONTAINER_NAME.
+
+# ensure_searxng_image
+# Pull the official SearXNG image if not present locally. SearXNG ships a
+# maintained multi-stage docker image, so unlike the LLM engines there is no
+# clone/build step -- pull once, reuse afterwards.
+ensure_searxng_image() {
+  docker image inspect "$SEARXNG_IMAGE" >/dev/null 2>&1 ||
+    docker pull "$SEARXNG_IMAGE"
+}
+
+# searxng_settings_file
+# Echo the path to the SearXNG settings file, generating it on first use. The
+# random server secret is generated once and kept (gitignored repo-root path),
+# so restarts do not invalidate the session/limiter state. limiter is off:
+# this is a local single-user box queried from the Open WebUI container -- do
+# not expose SEARXNG_PORT publicly with the limiter disabled. The json search
+# format is what Open WebUI's web search consumes (/search?q=<query>&format=json).
+searxng_settings_file() {
+  local path="$PWD/.searxng-settings.yml"
+  if [ ! -f "$path" ]; then
+    local secret
+    secret="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+    cat >"$path" <<EOF
+use_default_settings: true
+
+server:
+  secret_key: "$secret"
+  # Local single-user box, queried from the Open WebUI container: no rate
+  # limiting. Do not expose SEARXNG_PORT publicly with the limiter off.
+  limiter: false
+  public_instance: false
+
+search:
+  # Open WebUI's web search calls /search?q=<query>&format=json.
+  formats:
+    - html
+    - json
+EOF
+  fi
+  echo "$path"
+}
+
+# start_searxng <run-mode-args> [extra-docker-args...]
+# Pull (once) + run the SearXNG container: generated settings mounted
+# read-only at /etc/searxng/settings.yml, host port SEARXNG_PORT -> container
+# port 8080. <run-mode-args> is normally $(run_mode_args), but
+# run_openwebui.sh passes forced-detached flags when the webui holds the
+# terminal. Extra args (e.g. --network ...) are passed through.
+start_searxng() {
+  local mode_args="$1"
+  shift
+  ensure_searxng_image
+  local settings_file
+  settings_file="$(searxng_settings_file)"
+  stop_server "$SEARXNG_CONTAINER_NAME"
+  require_free_port "$SEARXNG_PORT"
+  # shellcheck disable=SC2046 # intentional word-splitting of the run-mode + extra flags
+  # shellcheck disable=SC2086 # mode_args/"$@" arrive as words by design (mirrors run_mode_args usage)
+  docker run \
+    $mode_args \
+    "$@" \
+    --name "$SEARXNG_CONTAINER_NAME" \
+    --init \
+    -v "$settings_file:/etc/searxng/settings.yml:ro" \
+    -p "${SEARXNG_PORT}:8080" \
+    "$SEARXNG_IMAGE"
+}
+
 # require_accel_device
 # FastFlowLM / OpenFlowLM compute on the AMD XDNA NPU (/dev/accel), not the GPU.
 # Without the device the run fails inside the runtime anyway, so bail out early.

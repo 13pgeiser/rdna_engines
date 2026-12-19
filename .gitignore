@@ -12,3 +12,5 @@ npu-cache/
 .oflm-gguf.*
 # stable radiance server configs mounted into DAEMON=1 containers (one per model)
 .radiance-config.*
+# generated SearXNG settings (server secret) mounted into the SearXNG container
+.searxng-settings.yml

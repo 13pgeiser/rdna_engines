@@ -16,6 +16,7 @@ changes into `hipfire/`, `llama.cpp/`, `radiance/`, `FastFlowLM/`,
 ./run_fastflowlm.sh   # NPU (XDNA2)
 ./run_openflowlm.sh   # NPU (XDNA2)
 ./run_openwebui.sh    # Web UI (frontend + OpenAI proxy) for a running backend
+./run_searxng.sh      # SearXNG metasearch (standalone; the webui launcher also starts it)
 ```
 Each clones its engine, builds its Docker image, pulls the model
 (idempotent), and serves an **OpenAI-compatible API** on port `9931`
@@ -26,9 +27,11 @@ Each clones its engine, builds its Docker image, pulls the model
 clones + builds the webui image and runs it as a proxy frontend that forwards
 OpenAI-compatible requests (`/v1/chat/completions`, `/v1/models`) to a backend
 engine that must already be running (llama.cpp / hipfire / radiance) on the
-shared API port. It then serves the webui frontend + proxied API itself on its
-own port (default `3001`, override with `OPENWEBUI_PORT`). Models are picked in
-the Open WebUI UI, which lists the backend's models via `OPENAI_API_BASE_URL`.
+shared API port. It also starts a SearXNG container alongside it (web search;
+see the SearXNG knobs below). It then serves the webui frontend + proxied API
+itself on its own port (default `3001`, override with `OPENWEBUI_PORT`).
+Models are picked in the Open WebUI UI, which lists the backend's models via
+`OPENAI_API_BASE_URL`.
 
 ## Hardware preflights (enforced in common.sh, exit 1)
 - GPU id from `/sys/class/drm/card0/device/device`: `0x1114` = gfx1152,
@@ -81,6 +84,25 @@ the Open WebUI UI, which lists the backend's models via `OPENAI_API_BASE_URL`.
   -- the launcher warns about this), `OPENWEBUI_SLIM` (build arg, default false
   -> slim requirements). The launcher also warns (without failing) when no
   backend is listening on the proxied port.
+- SearXNG (metasearch, the web-search backend for Open WebUI's RAG):
+  `run_searxng.sh` runs it standalone (pulls `searxng/searxng:latest`, no
+  build); `run_openwebui.sh` starts a SearXNG container automatically by
+  default and wires `ENABLE_RAG_WEB_SEARCH` / `RAG_WEB_SEARCH_ENGINE=searxng` /
+  `SEARXNG_QUERY_URL` at it. Both join a private docker network
+  (`openwebui-net`); the webui reaches SearXNG at `http://searxng:8080`,
+  the host port `SEARXNG_PORT` (default 8081) is for direct access only.
+  The webui always leaves the launcher attached, so the bundled SearXNG runs
+  detached (`--restart unless-stopped`) regardless of `DAEMON`. Knobs:
+  `SEARXNG_IMAGE`, `SEARXNG_PORT`, `OPENWEBUI_SEARXNG=0` (skip SearXNG, web
+  search stays off), `SEARXNG_QUERY_URL` exported (use an external SearXNG,
+  no container started; no container is stopped either -- run_searxng.sh's
+  stale-container removal does not run). The generated settings file
+  (`.searxng-settings.yml` in the repo root, gitignored: holds the random
+  server secret; delete it to regenerate) enables the `json` search format
+  that Open WebUI consumes and turns the limiter off (local single-user box --
+  do not expose `SEARXNG_PORT` publicly with the limiter off). To verify the
+  wiring after a run: the webui's Admin Panel -> Settings -> Web Search shows
+  the query URL, or `curl "http://127.0.0.1:${SEARXNG_PORT}/search?q=test&format=json"`.
 
 ## Shared helpers (`common.sh`)
 - `die` — shared error exit (preflights / validation).
@@ -97,6 +119,9 @@ the Open WebUI UI, which lists the backend's models via `OPENAI_API_BASE_URL`.
 - `clone_repo <dir> <url> [git-args...]` — idempotent clone used by every launcher.
 - `trim_model_list` + `serve_npu` — the shared NPU serve flow (trimmed registry,
   NPU device passthrough, `DAEMON=1` handling) used by both NPU launchers.
+- `ensure_searxng_image` + `searxng_settings_file` + `start_searxng` — the shared
+  SearXNG flow (pull-once, generated settings with json format + secret, run)
+  used by `run_searxng.sh` and the bundled SearXNG start in `run_openwebui.sh`.
 - `deploy_llama` — shared clone -> build -> download -> serve flow for the two
   llama.cpp launchers (they only set backend-specific globals beforehand).
 
