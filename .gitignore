@@ -10,3 +10,5 @@ npu-cache/
 .flm-model-list.*
 # staging dirs for `oflm add` GGUF-direct installs (left behind if interrupted)
 .oflm-gguf.*
+# stable radiance server configs mounted into DAEMON=1 containers (one per model)
+.radiance-config.*

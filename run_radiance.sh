@@ -157,8 +157,16 @@ PORT="${PORT:-${DEFAULT_PORT}}"
 # the file is mounted read-only into the container.
 # In $MODELS_DIR, not $TMPDIR: the docker daemon must see the file, and only the
 # directories this script mounts are guaranteed to be shared with it.
-CONFIG_FILE="$(mktemp -p "$MODELS_DIR" ".radiance-config.XXXXXX")"
-trap 'rm -f "$CONFIG_FILE"' EXIT
+# In DAEMON=1 mode the container runs detached, so the file must outlive the
+# launcher (and a post-reboot restart): use a stable per-model path instead of a
+# temp file and skip the EXIT cleanup. Repeated model switches accumulate one
+# file per .rad; delete stale ones by hand.
+if [ "${DAEMON:-0}" = "1" ]; then
+  CONFIG_FILE="$MODELS_DIR/.radiance-config.${MODEL_NAME%.rad}"
+else
+  CONFIG_FILE="$(mktemp -p "$MODELS_DIR" ".radiance-config.XXXXXX")"
+  trap 'rm -f "$CONFIG_FILE"' EXIT
+fi
 cat >"$CONFIG_FILE" <<EOF
 server:
   host: 0.0.0.0
@@ -175,7 +183,8 @@ ${MODEL_EXTRA[$MODEL_NAME]:-}
 EOF
 stop_server radiance_server
 require_free_port "$PORT"
-docker run --rm --name radiance_server \
+# shellcheck disable=SC2046 # intentional word-splitting of the run-mode flags
+docker run $(run_mode_args) --name radiance_server \
   --init \
   --ulimit memlock=-1:-1 \
   "${GPU_DEVICE_ARGS[@]}" \
@@ -185,3 +194,4 @@ docker run --rm --name radiance_server \
   "$IMAGE_NAME" \
   --config /config.yaml
 echo "OpenAI-compatible API: http://127.0.0.1:${PORT}/v1"
+daemon_hint radiance_server

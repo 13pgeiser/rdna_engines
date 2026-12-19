@@ -77,7 +77,8 @@ docker volume create --name "${SERVER_NAME}-kcache-compiled" >/dev/null 2>&1 || 
 docker volume create --name "${SERVER_NAME}-kcache-runtime" >/dev/null 2>&1 || true
 stop_server "$SERVER_NAME"
 require_free_port "${PORT:-${DEFAULT_PORT}}"
-docker run --rm --name "$SERVER_NAME" \
+# shellcheck disable=SC2046 # intentional word-splitting of the run-mode flags
+docker run $(run_mode_args) --name "$SERVER_NAME" \
   --init \
   --network host \
   "${GPU_DEVICE_ARGS[@]}" \
@@ -93,3 +94,4 @@ docker run --rm --name "$SERVER_NAME" \
   --idle-timeout "${HIPFIRE_IDLE_TIMEOUT:-0}" \
   "${SPEC_ARGS[@]}"
 echo "OpenAI-compatible API: http://127.0.0.1:${PORT:-${DEFAULT_PORT}}/v1"
+daemon_hint "$SERVER_NAME"

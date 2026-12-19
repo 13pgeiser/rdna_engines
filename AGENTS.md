@@ -54,6 +54,10 @@ the Open WebUI UI, which lists the backend's models via `OPENAI_API_BASE_URL`.
   `HIPFIRE_SPEC=mtp` is the opt-in.
 - radiance: `RADIANCE_MAX_MODEL_LEN`, `RADIANCE_KV_CACHE_DTYPE`, `MAX_NUM_SEQS`,
   `GPU_TARGETS` (RDNA kernel families to build; default the detected GPU via `GPU_ARCH`).
+  In `DAEMON=1` mode the generated server YAML lives at a stable path
+  (`.radiance-config.<model>` in `/models/rad`) instead of a temp file, so the
+  detached container (and post-reboot restarts) keep mounting it; repeated model
+  switches accumulate one file per model — delete stale ones by hand.
   Large MoE models (Qwen4-35B-A3B, Qwen3.8-Flash-Next) exceed one 32 GiB card, so their
   `.rad` entries set `placement: expert_tiered` + `host-pool-mib` (routed experts spill
   into a pinned host pool) and `ngram-placement: disk` (the PLE n-gram table is read from
@@ -83,6 +87,11 @@ the Open WebUI UI, which lists the backend's models via `OPENAI_API_BASE_URL`.
 - `DEFAULT_PORT` (9931) — single source of truth for the API port.
 - `stop_server <name>` — idempotent stale-container removal before a fresh run.
 - `require_free_port <port>` — fail early if the API port is taken.
+- `run_mode_args` — the serve-step run flags: `DAEMON=1` detaches the container
+  (`--restart unless-stopped -d`, survives host reboots), default stays
+  foreground/`--rm`. Every engine's serve step uses it, so `DAEMON=1` works
+  uniformly across all launchers.
+- `daemon_hint <name>` — post-run note on how to follow a detached container.
 - `GPU_DEVICE_ARGS` — the `/dev/kfd` + `/dev/dri` + `seccomp=unconfined` docker
   flags shared by the three ROCm/HIP launchers (llama.cpp ROCm, hipfire, radiance).
 - `clone_repo <dir> <url> [git-args...]` — idempotent clone used by every launcher.

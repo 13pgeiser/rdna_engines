@@ -131,6 +131,26 @@ stop_server() {
   docker rm -f "$1" >/dev/null 2>&1 || true
 }
 
+# run_mode_args
+# Echo the docker run flags for the serve step: DAEMON=1 detaches the container
+# and lets Docker's restart policy bring it back (including after a host
+# reboot); the default keeps the foreground/self-removing behavior.
+run_mode_args() {
+  if [ "${DAEMON:-0}" = "1" ]; then
+    echo "--restart unless-stopped -d"
+  else
+    echo "--rm"
+  fi
+}
+
+# daemon_hint <server_name>
+# In DAEMON=1 mode, print how to follow the detached container's logs.
+daemon_hint() {
+  if [ "${DAEMON:-0}" = "1" ]; then
+    echo "Detached as $1 (restart=unless-stopped); follow logs with: docker logs -f $1"
+  fi
+}
+
 # GPU_DEVICE_ARGS -- docker device flags for a container that computes on the
 # AMD GPU through ROCm/HIP (/dev/kfd + /dev/dri), shared by run_llama_rocm.sh,
 # run_hipfire.sh and run_radiance.sh. /dev/dri alone is not enough: ROCm
@@ -382,7 +402,8 @@ run_llama_server() {
   local extra_args=()
   # shellcheck disable=SC2206
   extra_args=(${MODEL_EXTRA_ARGS[$MODEL_NAME]:-})
-  docker run --rm --name "$SERVER_NAME" \
+  # shellcheck disable=SC2046 # intentional word-splitting of the run-mode flags
+  docker run $(run_mode_args) --name "$SERVER_NAME" \
     "${EXTRA_RUN_ARGS[@]}" \
     -v /models:/models \
     -p "${port}:${port}" \
@@ -398,6 +419,7 @@ run_llama_server() {
     --batch-size "${LLAMA_BATCH_SIZE:-2048}" --ubatch-size "${LLAMA_UBATCH_SIZE:-512}" \
     "${extra_args[@]}"
   echo "OpenAI-compatible API: http://127.0.0.1:${port}/v1"
+  daemon_hint "$SERVER_NAME"
 }
 
 # deploy_llama
@@ -513,16 +535,11 @@ serve_npu() {
   trim_model_list "$trimmed_list" "$engine_dir/src/model_list.json" \
     "$MODEL_TAG" "${OFLM_HF_OWNER:-}" "${TRIM_MODEL_BASES:-0}"
 
-  local run_mode=()
-  if [ "${DAEMON:-0}" = "1" ]; then
-    run_mode=(--restart unless-stopped -d)
-  else
-    run_mode=(--rm)
-  fi
+  # shellcheck disable=SC2046 # intentional word-splitting of the run-mode flags
   docker run \
+    $(run_mode_args) \
     --name "$SERVER_NAME" --init \
     --user root \
-    "${run_mode[@]}" \
     --cap-add=IPC_LOCK \
     --ulimit memlock=-1:-1 \
     --device /dev/accel/accel0 \
@@ -537,7 +554,5 @@ serve_npu() {
     "$image" \
     serve "$MODEL_TAG" --host 0.0.0.0 --port "$PORT" --ctx-len "$CTX_LEN"
   echo "OpenAI-compatible API: http://127.0.0.1:${PORT}/v1"
-  if [ "${DAEMON:-0}" = "1" ]; then
-    echo "Detached as $SERVER_NAME (restart=unless-stopped); follow logs with: docker logs -f $SERVER_NAME"
-  fi
+  daemon_hint "$SERVER_NAME"
 }
