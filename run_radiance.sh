@@ -89,8 +89,11 @@ declare -A MODEL_EXTRA=(
     max-num-batched-tokens: 4096
     checkpoint-interval: 4096"
   # Qwen4-35B-A3B: both rungs are resident here (placement stays auto), so only the two host-side
-  # tables need naming. ngram-placement: disk streams the 19.07 GiB PLE n-gram table from the
-  # container file instead of locking a copy in RAM. checkpoint-slots: 32 caps the linear-attention
+  # tables need naming. The ngram-placement tier is host-dependent: the 32 GiB gfx1152 APU keeps
+  # the 19.07 GiB PLE n-gram table on the SSD (ngram-placement: disk, read from the container
+  # file), the 128 GB gfx1201 box has plenty of RAM for the table, so it copies it into host
+  # memory at load (ngram-placement: auto: the card is out at this size, so auto takes the RAM
+  # tier and never falls back to disk). checkpoint-slots: 32 caps the linear-attention
   # states radiance would otherwise pin in full: 320 auto slots are 19.8 GiB on this model at
   # tp 2 (1.97 GiB at tp 1) and at 0 the engine cannot resume a repeated prefix at all, which made
   # a 29K-token prefix cost 3.4 s to first token instead of 0.07 s (radiance docs/GUIDE.md).
@@ -121,6 +124,12 @@ select_model "$MODEL_DEFAULT_INDEX" "${1:-}" "${RADIANCE_MODEL:-}"
 MODEL_NAME="$MODEL_TAG"
 
 # Per-model serve defaults from the MODEL_* arrays above; the env overrides win.
+# Qwen4-35B-A3B n-gram tier is host-dependent (see MODEL_EXTRA above): the gfx1201
+# host has the RAM for the 19.07 GiB PLE table, the gfx1152 APU does not and keeps
+# it on the SSD. Applied after select_model, so $GPU_ARCH is set.
+if [ "$GPU_ARCH" = gfx1201 ] && [[ "$MODEL_NAME" == qwen4-35b-a3b-* ]]; then
+  MODEL_EXTRA["$MODEL_NAME"]="${MODEL_EXTRA[$MODEL_NAME]//ngram-placement: disk/ngram-placement: auto}"
+fi
 # radiance's own default of 256 sequences cannot fit a 32 GiB card: the linear/conv state
 # alone is ~290 MiB a sequence for qwen3.8-27b (74 GiB at 256) against a ~10.5 GiB
 # vram_kv budget, so startup dies with "vram_kv does not fit its fixed costs". 1

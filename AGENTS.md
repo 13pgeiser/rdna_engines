@@ -63,8 +63,11 @@ Models are picked in the Open WebUI UI, which lists the backend's models via
   switches accumulate one file per model — delete stale ones by hand.
   Large MoE models (Qwen4-35B-A3B, Qwen3.8-Flash-Next) exceed one 32 GiB card, so their
   `.rad` entries set `placement: expert_tiered` + `host-pool-mib` (routed experts spill
-  into a pinned host pool) and `ngram-placement: disk` (the PLE n-gram table is read from
-  the container file, not locked in RAM); the trunk, vision and int8 KV cache stay resident.
+  into a pinned host pool) and the trunk, vision and int8 KV cache stay resident. Qwen4's
+  PLE n-gram table (19.07 GiB) tier is host-dependent: `ngram-placement: disk` on the
+  32 GiB gfx1152 APU (read from the container file), overridden to `ngram-placement: auto`
+  on the 128 GB gfx1201 box, whose RAM takes the table as a host copy at load instead of
+  streaming it from the SSD.
 - NPU context length: `OFLM_CTX_LEN` / `FLM_CTX_LEN`.
 - NPU model list: FastFlowLM (`FLM_MODEL_LIST` + `FLM_CONFIG_PATH`) and
   OpenFlowLM (`OFLM_MODEL_LIST` + `OFLM_CONFIG_PATH`) both trim the served
