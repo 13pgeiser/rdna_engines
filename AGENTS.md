@@ -1,50 +1,20 @@
 # AGENTS.md
 
-## What this repo is
-Launchers + shared shell for **local LLM inference servers on AMD hardware**
-(RDNA GPU and Ryzen AI XDNA2 NPU). Engine source lives in gitignored
-subdirectories that are re-cloned automatically if missing — never commit
-changes into `hipfire/`, `llama.cpp/`, `radiance/`, `FastFlowLM/`,
-`OpenFlowLM-Next/`, or `open-webui/`.
+User-facing overview (engines, quick start, ports, hardware basics, `DAEMON`,
+model selection): see `README.md`. Maintenance notes: `MAINTENANCE.md`.
 
-## Entry points
-Single entry point: `./rdna.sh <engine> [args...]` dispatches to
-`scripts/run_<engine>.sh` (`./rdna.sh llama_vulkan 3` ->
-`./scripts/run_llama_vulkan.sh 3`; `./rdna.sh help` lists engines).
-The scripts in `scripts/` can also be invoked directly.
-
-```
-./rdna.sh hipfire       # GPU (ROCm)
-./rdna.sh llama_vulkan  # GPU (Vulkan)
-./rdna.sh llama_rocm    # GPU (ROCm)
-./rdna.sh radiance      # GPU (HIP)
-./rdna.sh fastflowlm    # NPU (XDNA2)
-./rdna.sh openflowlm    # NPU (XDNA2)
-./rdna.sh openwebui     # Web UI (frontend + OpenAI proxy) for a running backend
-./rdna.sh searxng       # SearXNG metasearch (standalone; the webui launcher also starts it)
-```
-Each clones its engine, builds its Docker image, pulls the model
-(idempotent), and serves an **OpenAI-compatible API** on port `9931`
-(override with `PORT`). All share `common.sh`: the interactive model menu
-(numeric arg, `*_MODEL` env override, or prompt) plus hardware preflights.
-
-`run_openwebui.sh` is the odd one out: Open WebUI ships no local inference, it
-clones + builds the webui image and runs it as a proxy frontend that forwards
-OpenAI-compatible requests (`/v1/chat/completions`, `/v1/models`) to a backend
-engine that must already be running (llama.cpp / hipfire / radiance) on the
-shared API port. It also starts a SearXNG container alongside it (web search;
-see the SearXNG knobs below). It then serves the webui frontend + proxied API
-itself on its own port (default `3001`, override with `OPENWEBUI_PORT`).
-Models are picked in the Open WebUI UI, which lists the backend's models via
-`OPENAI_API_BASE_URL`.
+## Repo layout rule
+Engine source lives in gitignored subdirectories that are re-cloned
+automatically if missing — never commit changes into `hipfire/`,
+`llama.cpp/`, `radiance/`, `FastFlowLM/`, `OpenFlowLM-Next/`, or `open-webui/`.
+`./rdna.sh <engine>` dispatches to `scripts/run_<engine>.sh`; the scripts in
+`scripts/` can also be invoked directly.
 
 ## Hardware preflights (enforced in common.sh, exit 1)
 - GPU id from `/sys/class/drm/card0/device/device`: `0x1114` = gfx1152,
   `0x7551` = gfx1201. Any other id stops **every** engine, even if it might
   support the hardware. On success `require_gpu` sets global `GPU_ARCH` to
   the detected architecture.
-- NPU engines (fastflowlm/openflowlm) run on gfx1152 only; GPU engines on
-  both. NPU engines also require `/dev/accel/accel0`.
 
 ## Tuning knobs (env overrides)
 - llama.cpp server (`common.sh` `run_llama_server`): `LLAMA_PARALLEL`, `LLAMA_REASONING_EFFORT`, `LLAMA_FA`, `LLAMA_CTK`, `LLAMA_CTV`, `LLAMA_BATCH_SIZE`, `LLAMA_UBATCH_SIZE`.
@@ -91,7 +61,9 @@ Models are picked in the Open WebUI UI, which lists the backend's models via
   (defaults to `false`: the webui and the backend it proxies are unauthenticated
   -- the launcher warns about this), `OPENWEBUI_SLIM` (build arg, default false
   -> slim requirements). The launcher also warns (without failing) when no
-  backend is listening on the proxied port.
+  backend is listening on the proxied port. The webui always leaves the launcher
+  attached, so the bundled SearXNG runs detached (`--restart unless-stopped`)
+  regardless of `DAEMON`.
 - SearXNG (metasearch, the web-search backend for Open WebUI's RAG):
   `run_searxng.sh` runs it standalone (pulls `searxng/searxng:latest`, no
   build); `run_openwebui.sh` starts a SearXNG container automatically by
@@ -99,10 +71,8 @@ Models are picked in the Open WebUI UI, which lists the backend's models via
   `SEARXNG_QUERY_URL` at it. Both join a private docker network
   (`openwebui-net`); the webui reaches SearXNG at `http://searxng:8080`,
   the host port `SEARXNG_PORT` (default 8081) is for direct access only.
-  The webui always leaves the launcher attached, so the bundled SearXNG runs
-  detached (`--restart unless-stopped`) regardless of `DAEMON`. Knobs:
-  `SEARXNG_IMAGE`, `SEARXNG_PORT`, `OPENWEBUI_SEARXNG=0` (skip SearXNG, web
-  search stays off), `SEARXNG_QUERY_URL` exported (use an external SearXNG,
+  Knobs: `SEARXNG_IMAGE`, `SEARXNG_PORT`, `OPENWEBUI_SEARXNG=0` (skip SearXNG,
+  web search stays off), `SEARXNG_QUERY_URL` exported (use an external SearXNG,
   no container started; no container is stopped either -- run_searxng.sh's
   stale-container removal does not run). The generated settings file
   (`.searxng-settings.yml` in the repo root, gitignored: holds the random
@@ -134,9 +104,6 @@ Models are picked in the Open WebUI UI, which lists the backend's models via
   llama.cpp launchers (they only set backend-specific globals beforehand).
 
 ## Gotchas
-- **Default port 9931 is shared by all launchers** — run one at a time, or set
-  `PORT`. NPU engines are a separate process and can run alongside a GPU
-  engine on a different port.
 - **GPU engines** need `/dev/dri` and `video`/`render` group membership.
   **Every ROCm/HIP engine also needs `/dev/kfd` + `--security-opt
   seccomp=unconfined`** — the shared `GPU_DEVICE_ARGS` array in `common.sh`
@@ -152,7 +119,7 @@ Models are picked in the Open WebUI UI, which lists the backend's models via
 - **NPU engines** need the amdxdna driver + AMD XRT stack (`/dev/accel/accel0`)
   and run with `IPC_LOCK` + memlock ulimits. They compute on the NPU, not the
   GPU.
-- **First NPU builds are slow** (OpenFlowLM compiles the mlir-aie toolchain).
+- First NPU builds are slow (OpenFlowLM compiles the mlir-aie toolchain).
   Caching markers: `OpenFlowLM-Next/.oflm-deb-built` (force with
   `OFLM_REBUILD=1`), `FastFlowLM/.flm-built` (force with `FLM_REBUILD=1`).
 - hipfire builds with target `full` — `runtime` cannot be used because gfx1152
