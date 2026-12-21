@@ -21,6 +21,9 @@ Engines:
   openwebui      Web UI (frontend + OpenAI proxy) for a running backend
   searxng        SearXNG metasearch (standalone)
 
+Utilities:
+  check          shell hygiene: shfmt + shellcheck over all *.sh (docker)
+
 Examples:
   ./rdna.sh llama_vulkan        interactive model menu
   ./rdna.sh llama_vulkan 3      serve model #3 from the menu
@@ -35,6 +38,14 @@ case "$engine" in
 help | -h | --help)
   usage
   exit 0
+  ;;
+check)
+  target="$SCRIPTS_DIR/check.sh"
+  if [ ! -x "$target" ]; then
+    echo "rdna.sh: internal error: $target is missing or not executable" >&2
+    exit 1
+  fi
+  exec "$target" "$@"
   ;;
 hipfire | llama_rocm | llama_vulkan | radiance | fastflowlm | openflowlm | openwebui | searxng)
   target="$SCRIPTS_DIR/run_${engine}.sh"

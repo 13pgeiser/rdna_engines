@@ -28,6 +28,7 @@ OFLM_HF_OWNER="${OFLM_HF_OWNER:-Atomic-Germ}" # both Atomic-Germ/ and FastFlowLM
 
 # Shared helpers (DEFAULT_PORT, select_model, preflights) -- sourced before the
 # PORT default is read so `set -u` does not trip on the unset DEFAULT_PORT.
+# shellcheck source=./common.sh
 . "$(dirname "$0")/common.sh"
 
 PORT="${PORT:-9932}"

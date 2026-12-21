@@ -16,6 +16,7 @@ CHOICES=(
 MENU_TITLE="hipfire model selection (runs on the AMD Radeon GPU via ROCm):"
 MODEL_DEFAULT_INDEX=1 # qwen3.8:27b-mq4-xts
 # Shared interactive menu mechanism (see common.sh); resolves MODEL_TAG from CHOICES.
+# shellcheck source=./common.sh
 . "$(dirname "$0")/common.sh"
 
 # Preflight: only supported GPUs (hipfire runs on both).

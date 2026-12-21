@@ -18,6 +18,7 @@ SEARXNG_IMAGE="${SEARXNG_IMAGE:-searxng/searxng:latest}"
 SEARXNG_PORT="${SEARXNG_PORT:-8081}"
 SEARXNG_CONTAINER_NAME="searxng"
 
+# shellcheck source=./common.sh
 . "$(dirname "$0")/common.sh"
 
 start_searxng "$(run_mode_args)"

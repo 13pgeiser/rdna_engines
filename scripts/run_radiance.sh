@@ -108,6 +108,7 @@ declare -A MODEL_EXTRA=(
     num-speculative-tokens: 3"
 )
 # Shared interactive menu mechanism (see common.sh); resolves MODEL_TAG from CHOICES.
+# shellcheck source=./common.sh
 . "$(dirname "$0")/common.sh"
 
 # Preflight: only supported GPUs (radiance runs on both).

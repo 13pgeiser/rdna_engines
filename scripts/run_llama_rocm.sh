@@ -6,6 +6,7 @@ LLAMA_CPP_DIR="llama.cpp"
 
 # Shared helpers + the (backend-agnostic) model menu (see common.sh);
 # select_llama_model sets the menu globals and resolves MODEL_TAG.
+# shellcheck source=./common.sh
 . "$(dirname "$0")/common.sh"
 
 # Preflight: only supported GPUs (ROCm runs on both).

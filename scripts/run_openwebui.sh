@@ -33,6 +33,7 @@ SEARXNG_PORT="${SEARXNG_PORT:-8081}"
 SEARXNG_CONTAINER_NAME="searxng"
 OPENWEBUI_NETWORK="openwebui-net" # private bridge shared by webui + searxng
 
+# shellcheck source=./common.sh
 . "$(dirname "$0")/common.sh"
 
 PORT="${PORT:-${DEFAULT_PORT}}" # backend API port (llama.cpp / hipfire / radiance)

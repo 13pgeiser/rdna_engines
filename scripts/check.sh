@@ -26,7 +26,7 @@ docker run --rm \
       mvdan/shfmt -i 2 -w '$REPO_DIR'/scripts/*.sh '$REPO_DIR'/*.sh
     docker run --rm \
       -v '$REPO_DIR:$REPO_DIR' -w '$REPO_DIR' \
-      koalaman/shellcheck '$REPO_DIR'/scripts/*.sh '$REPO_DIR'/*.sh
+      koalaman/shellcheck -x -P '$REPO_DIR/scripts' '$REPO_DIR'/scripts/*.sh '$REPO_DIR'/*.sh
   " || exit_code=1
 
 exit $exit_code
