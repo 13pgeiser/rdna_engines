@@ -159,6 +159,12 @@ Models are picked in the Open WebUI UI, which lists the backend's models via
   is JIT-only and compiles kernels at serve time.
 - Model locations: `/models/hipfire`, `/models/gguf` (llama.cpp),
   `/models/rad`, `/models/openflowlm`, `/models/fastflowlm`.
+- **Mirror pushes of llama.cpp/radiance use SSH** (`git@github.com:...`,
+  YubiKey agent): the stored PAT lacks the `workflows` scope, so any push
+  whose commits touch `.github/workflows` (llama.cpp constantly) is rejected
+  over HTTPS with "Unable to determine if workflow can be created or updated
+  due to timeout". The `mirror` remotes carry a `pushurl` (SSH); the fetch
+  URL stays HTTPS.
 
 ## Verify shell changes
 `./scripts/check.sh` — runs `shfmt` (formats in place) and `shellcheck` over all
