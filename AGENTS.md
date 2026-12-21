@@ -8,15 +8,20 @@ changes into `hipfire/`, `llama.cpp/`, `radiance/`, `FastFlowLM/`,
 `OpenFlowLM-Next/`, or `open-webui/`.
 
 ## Entry points
+Single entry point: `./rdna.sh <engine> [args...]` dispatches to
+`scripts/run_<engine>.sh` (`./rdna.sh llama_vulkan 3` ->
+`./scripts/run_llama_vulkan.sh 3`; `./rdna.sh help` lists engines).
+The scripts in `scripts/` can also be invoked directly.
+
 ```
-./run_hipfire.sh      # GPU (ROCm)
-./run_llama_vulkan.sh # GPU (Vulkan)
-./run_llama_rocm.sh   # GPU (ROCm)
-./run_radiance.sh     # GPU (HIP)
-./run_fastflowlm.sh   # NPU (XDNA2)
-./run_openflowlm.sh   # NPU (XDNA2)
-./run_openwebui.sh    # Web UI (frontend + OpenAI proxy) for a running backend
-./run_searxng.sh      # SearXNG metasearch (standalone; the webui launcher also starts it)
+./rdna.sh hipfire       # GPU (ROCm)
+./rdna.sh llama_vulkan  # GPU (Vulkan)
+./rdna.sh llama_rocm    # GPU (ROCm)
+./rdna.sh radiance      # GPU (HIP)
+./rdna.sh fastflowlm    # NPU (XDNA2)
+./rdna.sh openflowlm    # NPU (XDNA2)
+./rdna.sh openwebui     # Web UI (frontend + OpenAI proxy) for a running backend
+./rdna.sh searxng       # SearXNG metasearch (standalone; the webui launcher also starts it)
 ```
 Each clones its engine, builds its Docker image, pulls the model
 (idempotent), and serves an **OpenAI-compatible API** on port `9931`
@@ -156,5 +161,8 @@ Models are picked in the Open WebUI UI, which lists the backend's models via
   `/models/rad`, `/models/openflowlm`, `/models/fastflowlm`.
 
 ## Verify shell changes
-`./check.sh` — runs `shfmt` (formats in place) and `shellcheck` over all
-`*.sh` via docker. There is no test suite; this is the only check.
+`./scripts/check.sh` — runs `shfmt` (formats in place) and `shellcheck` over all
+`*.sh` (repo root + `scripts/`) via docker. There is no test suite; this is the
+only check. (Note: this host's shell wrapper passes glob-expanded arguments to
+`docker run` already quoted, so check.sh does the globbing inside a busybox
+container that mounts the docker CLI + socket.)
