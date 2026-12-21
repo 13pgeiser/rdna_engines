@@ -54,8 +54,15 @@ fi
 select_model "$MODEL_DEFAULT_INDEX" "${1:-}" "${HIPFIRE_MODEL:-}"
 MODEL_NAME="$MODEL_TAG"
 
-# 1. Clone hipfire if not present (mirrors the llama.cpp clones, see common.sh)
+# 1. Clone hipfire if not present (mirrors the llama.cpp clones, see common.sh),
+#    on the beta branch. The curated registry (registry/models.json) is only
+#    maintained on beta: the qwen4:35b-a3b-mq4-xts menu tag below was published
+#    there (commit 2ef57aebc) and master 0.4.8 never carried it, so a master
+#    checkout fails `pull`/`serve` with "unknown model" for that entry.
 clone_repo "$HIPFIRE_DIR" "https://github.com/warpfront/hipfire.git"
+git -C "$HIPFIRE_DIR" checkout --quiet beta 2>/dev/null ||
+  git -C "$HIPFIRE_DIR" checkout --quiet -b beta origin/beta
+git -C "$HIPFIRE_DIR" pull --ff-only --quiet origin beta
 
 # 2. Build the image locally from the clone (full carries hipcc; gfx1152 is
 #    JIT-only and compiles its kernels at serve time, so the runtime target
