@@ -41,6 +41,23 @@ if [ -z "${HIPFIRE_KV_MODE:-}" ]; then
   fi
 fi
 
+# KV context for every load. Left empty by default: an explicit --max-seq must
+# fit whole at load (hipfire refuses the load instead of clamping it), so a
+# hardcoded number breaks the serve whenever free memory drops (another
+# container, a desktop session). Omitted, the engine sizes the context
+# automatically -- min(model window, measured card capacity) on this APU.
+# HIPFIRE_MAX_SEQ=... sets an explicit context (e.g. 262144 for Qwen4's full
+# window on a quiet box).
+#
+# No /dev/accel (NPU) passthrough here on purpose: hipfire's NPU trunk is
+# hard-gated to gfx1151 (arch_admits_auto / "requires gfx1151" in the loader),
+# so on gfx1152 the device node would be inert; the NPU paths belong to the
+# gfx1151 host (see hipfire compose.halo.yml).
+MAX_SEQ_ARGS=()
+if [ -n "${HIPFIRE_MAX_SEQ:-}" ]; then
+  MAX_SEQ_ARGS=(--max-seq "$HIPFIRE_MAX_SEQ")
+fi
+
 # Spec-decode passthrough for `hipfire serve --spec` (off|auto|ngram|mtp|
 # dflash|dspark). Empty = the registry/config default. Qwen3.5-class models
 # (ornith, qwen3.6:35b-a3b) ship an MTP head but `auto` stays AR (no measured
@@ -98,7 +115,7 @@ docker run $(run_mode_args) --name "$SERVER_NAME" \
   serve \
   "$MODEL_NAME" \
   "0.0.0.0:$PORT" \
-  --max-seq "${HIPFIRE_MAX_SEQ:-262144}" \
+  "${MAX_SEQ_ARGS[@]}" \
   --idle-timeout "${HIPFIRE_IDLE_TIMEOUT:-0}" \
   "${SPEC_ARGS[@]}"
 echo "OpenAI-compatible API: http://127.0.0.1:${PORT:-${DEFAULT_PORT}}/v1"

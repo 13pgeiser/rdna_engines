@@ -23,7 +23,12 @@ automatically if missing — never commit changes into `hipfire/`,
   serve command for that model. Qwen4-35B-A3B (both variants) needs
   `--load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU` to keep its
   per-layer token embeddings on the CPU.
-- hipfire: `HIPFIRE_MAX_SEQ`, `HIPFIRE_IDLE_TIMEOUT`. `HIPFIRE_KV_MODE`
+- hipfire: `HIPFIRE_MAX_SEQ`, `HIPFIRE_IDLE_TIMEOUT`. `HIPFIRE_MAX_SEQ` is
+  empty by default (no `--max-seq` flag): an explicit max-seq must fit whole
+  at load or the load is refused, so the engine's automatic context sizing
+  (min model window, measured card capacity) is the default; set it to pin a
+  context. No `/dev/accel` (NPU) passthrough: hipfire's NPU trunk is
+  hard-gated to gfx1151, inert on gfx1152. `HIPFIRE_KV_MODE`
   defaults to `q8` on gfx1152 (whose auto KV resolves to BF16, 2x the
   bandwidth cost of q8 on a bandwidth-bound APU); set it to override.
   `HIPFIRE_SPEC` passes through `serve --spec` (off|auto|ngram|mtp|dflash|
