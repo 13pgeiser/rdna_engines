@@ -155,9 +155,12 @@ daemon_hint() {
 # AMD GPU through ROCm/HIP (/dev/kfd + /dev/dri), shared by run_llama_rocm.sh,
 # run_hipfire.sh and run_radiance.sh. /dev/dri alone is not enough: ROCm
 # enumerates agents through kfd, and seccomp=unconfined is required for the
-# compute queues. No --group-add here: docker maps the container's root user to
-# the host user's supplementary groups (video/render) by default; hipfire's
-# entrypoint grants the host device GIDs itself before dropping to uid 1000.
+# compute queues. No --user/--group-add here: the llama_rocm and hipfire images
+# run as root (root bypasses the device group checks), and hipfire's entrypoint
+# grants the host device GIDs itself before dropping to uid 1000.
+# run_radiance.sh passes its own --user/--group-add: its image runs
+# unprivileged since 2.12.1, and the process needs the device groups plus the
+# host uid (to read the 0600 config file) explicitly.
 # Consumed by the launchers that source this file (run_llama_rocm.sh,
 # run_hipfire.sh, run_radiance.sh); the dynamic source path is not visible to
 # the checker.

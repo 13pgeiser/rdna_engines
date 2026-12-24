@@ -26,11 +26,16 @@ MODELS_DIR="/models/rad"
 # vision tower and the cache need the card. Both rungs below fit one 32 GiB card fully resident
 # (the repo sizes iq4r-v4 at ~21.5 GiB and iq5r-s-v4 at ~24.0 GiB of VRAM); the repo's own upper
 # limit for a one-card fit is iq6r-s-v4, and nothing above it.
+# IQ8R (data-free rotated int8) breaks that one-card ceiling: its 54.19 GiB container does not fit
+# one 32 GiB card, so it is the tiered model of the family -- placement: expert_tiered with the
+# overflow experts in a pinned host pool, the way Flash-Next runs here. It is published in its own
+# repo (qwen4-35b-a3b-iq8r-rtn), a data-free export with the DFlash2-1215 drafter merged in.
 CHOICES=(
   "qwen3.8-27b|qwen3.8-27b-iq4r-l-v4.rad"
   "qwen3.8-flash-next|qwen3.8-next-flash-iqr-v4.rad"
   "qwen4-35b-a3b-iq4r-v4|qwen4-35b-a3b-iq4r-v4-df2-1215.rad"
   "qwen4-35b-a3b-iq5r-s-v4|qwen4-35b-a3b-iq5r-s-v4-df2-1215.rad"
+  "qwen4-35b-a3b-iq8r|qwen4-35b-a3b-iq8r-df2-1215.rad"
   "minicpm5-2b|minicpm5-2b-iq8r.rad"
   "gemma4-12b|gemma4-12b-i8g.rad"
 )
@@ -48,6 +53,9 @@ declare -A MODEL_URLS=(
   # are the same bytes as radiance's own validated export but predate the 2.6.0 container format.
   ["qwen4-35b-a3b-iq4r-v4-df2-1215.rad"]="https://huggingface.co/StillDeadcode/qwen4-35b-a3b-iqr-v4/resolve/main/qwen4-35b-a3b-iq4r-v4-df2-1215.rad"
   ["qwen4-35b-a3b-iq5r-s-v4-df2-1215.rad"]="https://huggingface.co/StillDeadcode/qwen4-35b-a3b-iqr-v4/resolve/main/qwen4-35b-a3b-iq5r-s-v4-df2-1215.rad"
+  # IQ8R is the one qwen4-35b-a3b rung not in the iqr-v4 repo: its own repo publishes the single
+  # data-free container (54.19 GiB) with the DFlash2-1215 drafter already merged.
+  ["qwen4-35b-a3b-iq8r-df2-1215.rad"]="https://huggingface.co/StillDeadcode/qwen4-35b-a3b-iq8r-rtn/resolve/main/qwen4-35b-a3b-iq8r-df2-1215.rad"
 )
 # Serve keys beyond the generic max-model-len / max-num-seqs / kv-cache-dtype trio,
 # keyed by .rad filename. The Flash-Next values are radiance's one-card fleet config
@@ -65,11 +73,13 @@ declare -A MODEL_MAX_MODEL_LEN=(
   ["qwen3.8-next-flash-iqr-v4.rad"]=200000
   ["qwen4-35b-a3b-iq4r-v4-df2-1215.rad"]=262144
   ["qwen4-35b-a3b-iq5r-s-v4-df2-1215.rad"]=262144
+  ["qwen4-35b-a3b-iq8r-df2-1215.rad"]=262144
 )
 declare -A MODEL_MAX_NUM_SEQS=(
   ["qwen3.8-next-flash-iqr-v4.rad"]=4
   ["qwen4-35b-a3b-iq4r-v4-df2-1215.rad"]=1
   ["qwen4-35b-a3b-iq5r-s-v4-df2-1215.rad"]=1
+  ["qwen4-35b-a3b-iq8r-df2-1215.rad"]=1
 )
 declare -A MODEL_EXTRA=(
   # INVARIANT: each value below is pasted verbatim into the YAML config and must
@@ -106,6 +116,27 @@ declare -A MODEL_EXTRA=(
   ["qwen4-35b-a3b-iq5r-s-v4-df2-1215.rad"]="    ngram-placement: disk
     checkpoint-slots: 32
     num-speculative-tokens: 3"
+  # IQ8R: the one qwen4-35b-a3b rung that outgrows a 32 GiB card -- a 54.19 GiB container
+  # (docs/QWEN4-35B.md, IQ8R-RTN), so the routed experts tier like Flash-Next's: overflow experts
+  # spill into the pinned host pool, hot ones migrate into VRAM; the trunk, the vision tower and
+  # the cache stay resident. The pool is sized like Flash-Next's on this host; its own repo's
+  # two-R9700 serve config (tp: 2; tp omitted at tp 1) backs the shape. ngram-placement follows
+  # the family rule: disk on the APU (the 19.07 GiB PLE table read from the container file),
+  # auto on the 128 GB gfx1201 box (the conditional below rewrites it: the table never reaches
+  # the card at this size, auto takes the RAM tier). checkpoint-slots: 32 caps the
+  # linear-attention checkpoint pins as on the other qwen4 rungs. max-num-batched-tokens /
+  # checkpoint-interval: Flash-Next's prefill chunking -- a prefill step copies every pooled
+  # expert across the link once, so a longer step shares that copy among more tokens
+  # (docs/GUIDE.md, Prefill Chunking). num-speculative-tokens: this container's DFlash2 drafter
+  # takes depth up to 7; 3 is the family default (the sibling rungs' measured best).
+  ["qwen4-35b-a3b-iq8r-df2-1215.rad"]="    placement: expert_tiered
+    host-pool-mib: 14000
+    prefix-cache-mib: 1024
+    ngram-placement: disk
+    checkpoint-slots: 32
+    num-speculative-tokens: 3
+    max-num-batched-tokens: 4096
+    checkpoint-interval: 4096"
 )
 # Shared interactive menu mechanism (see common.sh); resolves MODEL_TAG from CHOICES.
 # shellcheck source=./common.sh
@@ -131,6 +162,12 @@ MODEL_NAME="$MODEL_TAG"
 if [ "$GPU_ARCH" = gfx1201 ] && [[ "$MODEL_NAME" == qwen4-35b-a3b-* ]]; then
   MODEL_EXTRA["$MODEL_NAME"]="${MODEL_EXTRA[$MODEL_NAME]//ngram-placement: disk/ngram-placement: auto}"
 fi
+# IQ8R is the one qwen4-35b-a3b rung that cannot stay resident: its 54.19 GiB container spills the
+# overflow routed experts into the pinned host pool. The pool size is pinned memory and competes
+# with the PLE n-gram table the gfx1201 host's RAM also takes (ngram-placement: auto there,
+# 19.07 GiB) and with the checkpoint pins; the amdgpu driver caps all pinned memory at
+# RAM - RAM/64 - 1.5 GiB (~120 GiB on the 128 GB box, ~29 GiB on a 32 GiB APU), so the 14000 MiB
+# pool fits both. The cold int8 experts the pool does not hold read over the link at decode.
 # radiance's own default of 256 sequences cannot fit a 32 GiB card: the linear/conv state
 # alone is ~290 MiB a sequence for qwen3.8-27b (74 GiB at 256) against a ~10.5 GiB
 # vram_kv budget, so startup dies with "vram_kv does not fit its fixed costs". 1
@@ -193,10 +230,22 @@ ${MODEL_EXTRA[$MODEL_NAME]:-}
 EOF
 stop_server radiance_server
 require_free_port "$PORT"
+# Radiance 2.12.1+ images run unprivileged (USER 65532); the upstream compose
+# files override that with the host uid/gid plus the render/video device
+# groups, which we mirror here. The host uid lets the server read the 0600
+# config file above; the device groups grant /dev/kfd and /dev/dri access
+# (pre-2.12.1 the container ran as root, which bypassed both checks). The GIDs
+# come from the device nodes so unnamed groups work (this host has no `render`
+# group; /dev/kfd's group is just a numeric GID).
+KFD_GID=$(stat -c %g /dev/kfd) || die "cannot stat /dev/kfd -- is the ROCm driver loaded?"
+DRI_GID=$(stat -c %g /dev/dri/card0) || die "cannot stat /dev/dri/card0"
 # shellcheck disable=SC2046 # intentional word-splitting of the run-mode flags
 docker run $(run_mode_args) --name radiance_server \
   --init \
   --ulimit memlock=-1:-1 \
+  --user "$(id -u):$(id -g)" \
+  --group-add "$KFD_GID" \
+  --group-add "$DRI_GID" \
   "${GPU_DEVICE_ARGS[@]}" \
   -v "$MODELS_DIR":/models:ro \
   -v "$CONFIG_FILE":/config.yaml:ro \
