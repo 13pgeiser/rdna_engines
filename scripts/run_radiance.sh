@@ -119,8 +119,16 @@ declare -A MODEL_EXTRA=(
   # IQ8R: the one qwen4-35b-a3b rung that outgrows a 32 GiB card -- a 54.19 GiB container
   # (docs/QWEN4-35B.md, IQ8R-RTN), so the routed experts tier like Flash-Next's: overflow experts
   # spill into the pinned host pool, hot ones migrate into VRAM; the trunk, the vision tower and
-  # the cache stay resident. The pool is sized like Flash-Next's on this host; its own repo's
-  # two-R9700 serve config (tp: 2; tp omitted at tp 1) backs the shape. ngram-placement follows
+  # the cache stay resident. Its own repo's two-R9700 serve config (tp: 2; tp omitted at tp 1)
+  # backs the shape. The pool alone is not enough on a 32 GiB host: with 16000 MiB pinned, ~12 GiB
+  # of experts still exceed VRAM + pool, and radiance refuses startup ("DID NOT FIT ... the host
+  # pool is full") unless the file tier is enabled -- weights-disk-tier: true streams those cold
+  # experts from the container on the SSD (docs/GUIDE.md), the intended config for a model larger
+  # than VRAM + RAM. Decode reads only the experts each token routes to; prefill streams every
+  # pooled layer's, which max-num-batched-tokens amortizes. Raise host-pool-mib further (the
+  # driver's pin cap is ~RAM - RAM/64 - 1.5 GiB) only after freeing host RAM: the pool, the
+  # prefix cache and the checkpoint pins all compete, and a host thread faulting on a swapped
+  # page stalls the step. ngram-placement follows
   # the family rule: disk on the APU (the 19.07 GiB PLE table read from the container file),
   # auto on the 128 GB gfx1201 box (the conditional below rewrites it: the table never reaches
   # the card at this size, auto takes the RAM tier). checkpoint-slots: 32 caps the
@@ -130,7 +138,8 @@ declare -A MODEL_EXTRA=(
   # (docs/GUIDE.md, Prefill Chunking). num-speculative-tokens: this container's DFlash2 drafter
   # takes depth up to 7; 3 is the family default (the sibling rungs' measured best).
   ["qwen4-35b-a3b-iq8r-df2-1215.rad"]="    placement: expert_tiered
-    host-pool-mib: 14000
+    host-pool-mib: 16000
+    weights-disk-tier: true
     prefix-cache-mib: 1024
     ngram-placement: disk
     checkpoint-slots: 32
