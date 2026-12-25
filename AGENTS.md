@@ -15,6 +15,11 @@ automatically if missing — never commit changes into `hipfire/`,
   `0x7551` = gfx1201. Any other id stops **every** engine, even if it might
   support the hardware. On success `require_gpu` sets global `GPU_ARCH` to
   the detected architecture.
+- Memory expectations per card:
+  - **gfx1152**: 64 GB unified memory, 32 GB reserved at boot as VRAM
+    (the remainder is host RAM shared with the APU).
+  - **gfx1201**: 32 GB dedicated VRAM + 128 GB system RAM (host-pool
+    spillover budget).
 
 ## Tuning knobs (env overrides)
 - llama.cpp server (`common.sh` `run_llama_server`): `LLAMA_PARALLEL`, `LLAMA_REASONING_EFFORT`, `LLAMA_FA`, `LLAMA_CTK`, `LLAMA_CTV`, `LLAMA_BATCH_SIZE`, `LLAMA_UBATCH_SIZE`.
@@ -36,7 +41,21 @@ automatically if missing — never commit changes into `hipfire/`,
   qwen3.6:35b-a3b) ship an MTP head but `auto` stays AR, so
   `HIPFIRE_SPEC=mtp` is the opt-in.
 - radiance: `RADIANCE_MAX_MODEL_LEN`, `RADIANCE_KV_CACHE_DTYPE`, `MAX_NUM_SEQS`,
+  `GPU_HEADROOM_MIB` (emitted as `gpu-headroom-mib` under `memory:` — the key is
+  refused anywhere else and the container exits at startup — default 160, the
+  engine's own one-card fleet value, vs the engine default 96),
   `GPU_TARGETS` (RDNA kernel families to build; default the detected GPU via `GPU_ARCH`).
+  Per-model context defaults (`MODEL_MAX_MODEL_LEN`) are the containers' training
+  windows capped at 262144; Flash-Next is forced to `max-num-seqs: 1`.
+  Inspect a `.rad` container with `rad-info`, which the image ships at
+  `/opt/radiance/bin/rad-info` (not on the default PATH):
+  `docker run --rm -v /models/rad:/models:ro --entrypoint /opt/radiance/bin/rad-info
+  radiance:latest --meta /models/<name>.rad` prints the metadata table —
+  `n_ctx_train` (the training context window), layers, heads, expert counts, rope
+  settings. Use it before setting `max-model-len` or sizing the memory budget; the
+  header layout on disk is not the checked-out `RadFileHeader` struct, so parsing
+  `.rad` files by hand is not reliable. Other modes: `--vocab`, `--recipe`,
+  `--profile N`, `-v` (every tensor), `--help`.
   In `DAEMON=1` mode the generated server YAML lives at a stable path
   (`.radiance-config.<model>` in `/models/rad`) instead of a temp file, so the
   detached container (and post-reboot restarts) keep mounting it; repeated model
@@ -47,7 +66,16 @@ automatically if missing — never commit changes into `hipfire/`,
   PLE n-gram table (19.07 GiB) tier is host-dependent: `ngram-placement: disk` on the
   32 GiB gfx1152 APU (read from the container file), overridden to `ngram-placement: auto`
   on the 128 GB gfx1201 box, whose RAM takes the table as a host copy at load instead of
-  streaming it from the SSD.
+  streaming it from the SSD. Flash-Next is expected to run on the gfx1201 box only: its
+  `host-pool-mib` is raised 14000 -> 46000 there (the fleet/32 GiB-APU pool leaves 25.30 GiB
+  of routed experts unplaceable and startup dies `DID NOT FIT`; the larger pool fits every
+  expert in VRAM + pinned RAM, so no disk tier and no drive-paced decode. 46000 is the
+  startup ledger's worst-case ask (44.68 GiB) plus a small margin — more only pins host RAM).
+  Its `prefix-cache-mib` is 3072 (holds a full 262144-token session's KV; the 1024 default
+  held 75360 tokens) and `checkpoint-dtype: bf16` halves the recurrent-state snapshot pins.
+  `run_radiance.sh` refuses Flash-Next on gfx1152 outright (exit 1 right after the model is
+  selected, before clone/build/download): the expert pool cannot place every routed expert on a
+  32 GiB host at any context/sequence count.
 - NPU context length: `OFLM_CTX_LEN` / `FLM_CTX_LEN`.
 - NPU model list: FastFlowLM (`FLM_MODEL_LIST` + `FLM_CONFIG_PATH`) and
   OpenFlowLM (`OFLM_MODEL_LIST` + `OFLM_CONFIG_PATH`) both trim the served
